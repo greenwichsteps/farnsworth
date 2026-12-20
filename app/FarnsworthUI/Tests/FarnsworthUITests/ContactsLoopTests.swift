@@ -158,7 +158,7 @@ final class ContactsLoopTests: XCTestCase {
         XCTAssertEqual(p.publishCount, 2)
         // The failed account is retried in 15 minutes (final review), not the full six hours.
         let all = await sleeps.all
-        XCTAssertEqual(all, [15 * 60])
+        XCTAssertEqual(all, [15.0 * 60])
     }
 
     func testItSleepsUntilTheNextAccountIsDue() async throws {
@@ -224,7 +224,7 @@ final class ContactsLoopTests: XCTestCase {
         // t0: a fails. t0+5m: b is due, a is not. t0+15m: a again.
         XCTAssertEqual(calls, ["a", "b", "a"])
         let all = await sleeps.all
-        XCTAssertEqual(all, [5 * 60, 10 * 60, 15 * 60])
+        XCTAssertEqual(all, [5.0 * 60, 10.0 * 60, 15.0 * 60])
     }
 
     /// A successful refresh still waits the full interval, even after an earlier failure.
@@ -244,7 +244,7 @@ final class ContactsLoopTests: XCTestCase {
         let calls = await r.calls
         XCTAssertEqual(calls, 2)
         let all = await sleeps.all
-        XCTAssertEqual(all, [15 * 60, 6 * hour])
+        XCTAssertEqual(all, [15.0 * 60, 6 * hour])
     }
 
     /// Fails its first refresh, succeeds after.

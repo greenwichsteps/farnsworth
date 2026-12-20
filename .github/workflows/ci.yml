@@ -33,8 +33,11 @@ jobs:
         run: swift test --package-path foundation/FarnsworthKit
       - name: App tests
         run: swift test --package-path app/FarnsworthUI
-      # The commands in app/BUILDING.md, so the guide cannot go stale unnoticed.
+      # The commands in app/BUILDING.md, so the guide cannot go stale unnoticed. Runs after a failed test too: the
+      # two answer different questions.
       - name: Build from source
+        id: build
+        if: ${{ !cancelled() }}
         working-directory: app
         run: |
           brew install xcodegen
@@ -45,6 +48,7 @@ jobs:
             FARNSWORTH_ENTITLEMENTS_SUFFIX=-Local \
             build
       - name: The built app opens and stays open
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: app
         run: |
           codesign --verify --deep --strict build/Build/Products/Release/Farnsworth.app

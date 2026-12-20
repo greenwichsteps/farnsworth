@@ -25,6 +25,16 @@ final class PlainTextLinksTests: XCTestCase {
         XCTAssertEqual(links("see www.example.com").first?.1.scheme, "https")
     }
 
+    /// macOS 26 and earlier give a bare address `http`, macOS 27 `https`; this asks the rule itself, so any Mac checks it.
+    func testOnlyAnAddressWrittenWithHTTPOpensOverHTTP() throws {
+        let http = try XCTUnwrap(URL(string: "http://www.example.com/a?b=1"))
+        XCTAssertEqual(PlainTextLinks.destination(http, written: "www.example.com/a?b=1").absoluteString,
+                       "https://www.example.com/a?b=1")
+        XCTAssertEqual(PlainTextLinks.destination(http, written: "HTTP://www.example.com/a?b=1"), http)
+        let mail = try XCTUnwrap(URL(string: "mailto:support@example.com"))
+        XCTAssertEqual(PlainTextLinks.destination(mail, written: "support@example.com"), mail)
+    }
+
     /// The same schemes an HTML email's links may open (`EmailWebView.decide`), nothing else.
     func testOnlyWebAndMailLinksAreMade() {
         XCTAssertTrue(links("ftp://example.com/file and file:///etc/hosts").isEmpty)

@@ -7,6 +7,15 @@ import Foundation
 enum PlainTextLinks {
     static let allowedSchemes: Set<String> = ["http", "https", "mailto"]
 
+    /// Where a detected address goes. One written with no scheme ("www.example.com") opens over https: the detector
+    /// gives it http before macOS 27. One written as http stays http.
+    static func destination(_ url: URL, written: some StringProtocol) -> URL {
+        guard url.scheme?.lowercased() == "http", !written.lowercased().hasPrefix("http:"),
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        parts.scheme = "https"
+        return parts.url ?? url
+    }
+
     static func attributed(_ text: String) -> AttributedString {
         let key = text as NSString
         if let hit = cache.object(forKey: key) { return hit.value }
@@ -17,7 +26,7 @@ enum PlainTextLinks {
                       let range = Range(match.range, in: text),
                       let lower = AttributedString.Index(range.lowerBound, within: result),
                       let upper = AttributedString.Index(range.upperBound, within: result) else { continue }
-                result[lower..<upper].link = url
+                result[lower..<upper].link = destination(url, written: text[range])
             }
         }
         cache.setObject(Box(result), forKey: key)
