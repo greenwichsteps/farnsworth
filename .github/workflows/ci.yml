@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   test:
-    name: Tests and a build from source (${{ matrix.os }})
+    name: Tests (${{ matrix.os }})
     # GitHub's own machines only. A self-hosted runner here would run strangers' code.
     runs-on: ${{ matrix.os }}
     strategy:
@@ -33,11 +33,20 @@ jobs:
         run: swift test --package-path foundation/FarnsworthKit
       - name: App tests
         run: swift test --package-path app/FarnsworthUI
-      # The commands in app/BUILDING.md, so the guide cannot go stale unnoticed. Runs after a failed test too: the
-      # two answer different questions.
+  build:
+    name: Build from source
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select the newest Xcode
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          xcodebuild -version
+      # The commands in app/BUILDING.md, so the guide cannot go stale unnoticed.
       - name: Build from source
-        id: build
-        if: ${{ !cancelled() }}
         working-directory: app
         run: |
           brew install xcodegen
@@ -47,11 +56,33 @@ jobs:
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
             FARNSWORTH_ENTITLEMENTS_SUFFIX=-Local \
             build
+          ditto -c -k --keepParent build/Build/Products/Release/Farnsworth.app "$RUNNER_TEMP/Farnsworth.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app
+          path: ${{ runner.temp }}/Farnsworth.zip
+          if-no-files-found: error
+          retention-days: 1
+  open:
+    name: The built app opens (${{ matrix.os }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      # Built once on the newest macOS (Xcode's icon compiler crashes on macOS 15), opened on both.
+      matrix:
+        os: [macos-15, macos-latest]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app
+          path: ${{ runner.temp }}/app
       - name: The built app opens and stays open
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        working-directory: app
         run: |
-          codesign --verify --deep --strict build/Build/Products/Release/Farnsworth.app
-          open build/Build/Products/Release/Farnsworth.app
+          cd "$RUNNER_TEMP/app"
+          ditto -x -k Farnsworth.zip .
+          codesign --verify --deep --strict Farnsworth.app
+          open Farnsworth.app
           sleep 20
           pgrep -x Farnsworth

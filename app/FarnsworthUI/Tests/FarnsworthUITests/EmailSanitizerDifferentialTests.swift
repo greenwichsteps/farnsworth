@@ -13,11 +13,16 @@ import XCTest
 /// to REASSEMBLE something (`<inp<link>ut>` into `<input>`) are the deliberate exceptions, each pinned in
 /// `testCutsThatUsedToJoinNoLongerDo`, and the fuzzes check the invariant that replaces them.
 final class EmailSanitizerDifferentialTests: XCTestCase {
-    static let joiner = "\u{2060}"
+    /// The joiner taken out, and looked for, one Unicode scalar at a time: on macOS 15 a `String` search does not
+    /// find a joiner that has a combining accent after it.
+    static let joiner: Unicode.Scalar = "\u{2060}"
+    static func withoutJoiners(_ s: String) -> String {
+        String(String.UnicodeScalarView(s.unicodeScalars.filter { $0 != joiner }))
+    }
 
     private func assertSame(_ input: String, file: StaticString = #filePath, line: UInt = #line) {
         let old = EmailSanitizerOracle.stripped(input)
-        let new = EmailSanitizer.stripped(input).replacingOccurrences(of: Self.joiner, with: "")
+        let new = Self.withoutJoiners(EmailSanitizer.stripped(input))
         XCTAssertEqual(new, old, "input: \(input.debugDescription)", file: file, line: line)
     }
 
@@ -27,7 +32,8 @@ final class EmailSanitizerDifferentialTests: XCTestCase {
         pattern: "(?i)<(?:script|iframe|object|embed|form|applet|textarea|select|input|link|base)\\b[^>]*>")
     /// Whether `s` holds a joiner a CUT left, as opposed to the one every `content\u{2060}editable` carries.
     static func hasCutJoiner(_ s: String) -> Bool {
-        s.replacingOccurrences(of: "content\u{2060}editable", with: "", options: .caseInsensitive).contains(joiner)
+        s.replacingOccurrences(of: "content\u{2060}editable", with: "", options: [.caseInsensitive, .literal])
+            .unicodeScalars.contains(joiner)
     }
 
     static func hasTerminatedElement(_ s: String) -> Bool {
@@ -172,7 +178,7 @@ final class EmailSanitizerDifferentialTests: XCTestCase {
             for _ in 0..<n { s += tokens[Int(rng.next() % UInt64(tokens.count))] }
             let new = EmailSanitizer.stripped(s)
             if Self.hasTerminatedElement(new) { XCTFail("a terminated element: \(s.debugDescription) -> \(new.debugDescription)") }
-            if new.replacingOccurrences(of: Self.joiner, with: "") == EmailSanitizerOracle.stripped(s) {
+            if Self.withoutJoiners(new) == EmailSanitizerOracle.stripped(s) {
                 same += 1
             } else if !Self.hasCutJoiner(new) {
                 // A difference is allowed only where a CUT was followed directly by a name character:
@@ -180,8 +186,9 @@ final class EmailSanitizerDifferentialTests: XCTestCase {
                 XCTFail("differs with no joined cut: \(s.debugDescription) -> \(new.debugDescription)")
             }
         }
-        // Measured 2026-10-14, seed fixed: the 4 others are inputs where the old version joined.
-        XCTAssertEqual(same, 19_996)
+        // Seed fixed: the other one is an input where the old version joined. (It read 19,996 until 2026-12-20,
+        // when a `String` search missed the joiner before a combining accent in three inputs.)
+        XCTAssertEqual(same, 19_999)
     }
 
     /// `contenteditable` inside tags, many to a tag, with every kind of value, so long as no VALUE holds a

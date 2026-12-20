@@ -1,6 +1,6 @@
 # Building Farnsworth yourself
 
-You need Xcode 26 or later (which needs macOS 15.6 or later) and XcodeGen (`brew install xcodegen`). No Apple developer
+You need macOS 26 or later, Xcode 26 or later and XcodeGen (`brew install xcodegen`). No Apple developer
 account is needed.
 
 ```bash
@@ -13,6 +13,9 @@ xcodebuild -project Farnsworth.xcodeproj -scheme Farnsworth -configuration Relea
   build
 open build/Build/Products/Release/Farnsworth.app
 ```
+
+Xcode also installs on macOS 15, but there its icon compiler crashes on the app's icon. The app you build runs on
+macOS 15 and later.
 
 `CODE_SIGN_IDENTITY=-` signs the app for this Mac only, which macOS requires before it will run anything on
 Apple silicon. `FARNSWORTH_ENTITLEMENTS_SUFFIX=-Local` leaves out the two permissions that need our Apple
