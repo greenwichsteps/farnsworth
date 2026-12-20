@@ -1,0 +1,53 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: Tests and a build from source (${{ matrix.os }})
+    # GitHub's own machines only. A self-hosted runner here would run strangers' code.
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      # The oldest macOS the app supports and the newest GitHub offers: each ships its own SQLite, and one
+      # refused SQL the other ran.
+      matrix:
+        os: [macos-15, macos-latest]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select the newest Xcode
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          xcodebuild -version
+      - name: Foundation tests
+        run: swift test --package-path foundation/FarnsworthKit
+      - name: App tests
+        run: swift test --package-path app/FarnsworthUI
+      # The commands in app/BUILDING.md, so the guide cannot go stale unnoticed.
+      - name: Build from source
+        working-directory: app
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -project Farnsworth.xcodeproj -scheme Farnsworth -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+            FARNSWORTH_ENTITLEMENTS_SUFFIX=-Local \
+            build
+      - name: The built app opens and stays open
+        working-directory: app
+        run: |
+          codesign --verify --deep --strict build/Build/Products/Release/Farnsworth.app
+          open build/Build/Products/Release/Farnsworth.app
+          sleep 20
+          pgrep -x Farnsworth

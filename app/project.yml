@@ -1,0 +1,154 @@
+name: Farnsworth
+# Every configuration includes Base.xcconfig, which includes the gitignored Secrets.xcconfig when it
+# exists: our Google OAuth client's values, which the Info.plists below carry (`GmailAPI/Secrets.swift`).
+configFiles:
+  Debug: Config/Base.xcconfig
+  Release: Config/Base.xcconfig
+options:
+  bundleIdPrefix: com.greenwichsteps
+  deploymentTarget:
+    macOS: "15.0"
+  createIntermediateGroups: true
+# The version, ONCE, for every target (release review 3): the notification extension and the command line
+# tool must carry the app's own numbers, and a bump written three times was a bump made once. Bump
+# CURRENT_PROJECT_VERSION here for EVERY release (Sparkle offers only higher builds); MARKETING_VERSION
+# when it is a visible version. No target may set either. `scripts/release.sh` checks all three agree.
+settings:
+  base:
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "4"
+packages:
+  FarnsworthUI:
+    path: FarnsworthUI
+  FarnsworthKit:
+    path: ../foundation/FarnsworthKit
+  # Updates for the closed program (founder, 2026-09-29): the feed is
+  # https://updates.farnsworthsteps.com/appcast.xml, an R2 bucket. Pinned EXACTLY so a release is
+  # reproducible from its commit: the xcodeproj (and so its Package.resolved) is gitignored.
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.9.6
+targets:
+  Farnsworth:
+    type: application
+    platform: macOS
+    sources:
+      - path: Farnsworth
+      - path: Shared
+      # GRE-655: the guide for agents, at Contents/Resources/AGENTS.md, where `farnsworth help` and
+      # Settings > General > Other apps look for it.
+      - path: scripting/AGENTS.md
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.greenwichsteps.farnsworth
+        # GRE-471: the Icon Composer icon (`Farnsworth/Farnsworth.icon`, the founder's, from the layers
+        # in `identity/icon-composer/`). Xcode builds the macOS 26+ glass icon AND the flat renditions
+        # older systems use from it. Replaces GRE-422's `AppIcon` PNG set (scripts/generate-app-icon.sh).
+        ASSETCATALOG_COMPILER_APPICON_NAME: Farnsworth
+        INFOPLIST_FILE: Farnsworth/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Farnsworth/Farnsworth$(FARNSWORTH_ENTITLEMENTS_SUFFIX).entitlements
+        # GRE-295 (FIXED 2026-08-26): auto-sign the dev build with an Apple Development cert. Since
+        # GRE-284 the team is the company's, T8FBT334MV (push needs an App ID and profile on the team
+        # that ships). An Apple-anchored cert chain gets a
+        # CERT-BASED keychain ACL entry, so a keychain "Always Allow" survives rebuilds -- verified
+        # with a real rebuild test (build A -> Always Allow -> build B different cdhash -> silent).
+        # (The earlier self-signed "Farnsworth Dev" only got cdhash-pinned and re-prompted every
+        # rebuild; removed.) A fresh clone / CI on a machine without this team + an Apple account in
+        # Xcode builds with CODE_SIGNING_ALLOWED=NO, which overrides these lines; the first signed
+        # build may need `xcodebuild -allowProvisioningUpdates` (or a one-time Xcode Cmd-R).
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: T8FBT334MV
+        # GRE-284: the push entitlement's value (Farnsworth.entitlements reads $(FW_APS_ENVIRONMENT)).
+        FW_APS_ENVIRONMENT: development
+        # GRE-212: notarization requires the hardened runtime. On for EVERY configuration, not just the
+        # release export, so daily builds would surface anything it breaks long before a release.
+        # No runtime exceptions are expected (outgoing network, WKWebView, Keychain, notifications
+        # and panels need none outside the sandbox); the entitlements file stays empty until one is
+        # proven necessary.
+        ENABLE_HARDENED_RUNTIME: YES
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+      configs:
+        Release:
+          FW_APS_ENVIRONMENT: production
+    dependencies:
+      - target: FarnsworthNSE
+        embed: true
+      # GRE-655: the command line tool, copied to Contents/Helpers/farnsworth. It is signed by its own
+      # target (hardened runtime, Apple events entitlement); the copy keeps that signature.
+      - target: FarnsworthCLI
+        embed: true
+        codeSign: false
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
+      - package: FarnsworthUI
+        product: FarnsworthUI
+      - package: FarnsworthKit
+        product: MailStore
+      - package: FarnsworthKit
+        product: GmailAPI
+      - package: FarnsworthKit
+        product: GmailSync
+      - package: FarnsworthKit
+        product: Compose
+      - package: Sparkle
+        product: Sparkle
+  # GRE-284: the notification service extension. A pass-through for now. Sandboxed (the app is not).
+  # No app group: the profile does not cover one, and an uncovered group is refused at launch.
+  FarnsworthNSE:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: FarnsworthNSE
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.greenwichsteps.farnsworth.nse
+        INFOPLIST_FILE: FarnsworthNSE/Info.plist
+        CODE_SIGN_ENTITLEMENTS: FarnsworthNSE/FarnsworthNSE$(FARNSWORTH_ENTITLEMENTS_SUFFIX).entitlements
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: T8FBT334MV
+        ENABLE_HARDENED_RUNTIME: YES
+        # The debug dylib split breaks an extension's launch.
+        ENABLE_DEBUG_DYLIB: NO
+        # GRE-284 step 3 (ruling R8): Shared/PauseAccountsFocusFilter.swift is compiled here too, so the
+        # extension can ask the Focus filter's `.current`; this keeps its app-only parts out.
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) FARNSWORTH_NSE"
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_VERSION: "6.0"
+    dependencies:
+      - package: FarnsworthUI
+        product: FarnsworthUI
+      - package: FarnsworthKit
+        product: GmailAPI
+  # GRE-655: the `farnsworth` command line tool for agents and terminals (app/FarnsworthCLI/main.swift).
+  # The target is NOT named `farnsworth`: on a case-insensitive disk its build folders would collide with
+  # the app's. The product and the file in Contents/Helpers are `farnsworth`.
+  FarnsworthCLI:
+    type: tool
+    platform: macOS
+    sources:
+      - path: FarnsworthCLI
+    settings:
+      base:
+        PRODUCT_NAME: farnsworth
+        PRODUCT_MODULE_NAME: FarnsworthCLI
+        PRODUCT_BUNDLE_IDENTIFIER: com.greenwichsteps.farnsworth.cli
+        CODE_SIGN_ENTITLEMENTS: FarnsworthCLI/FarnsworthCLI.entitlements
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: T8FBT334MV
+        ENABLE_HARDENED_RUNTIME: YES
+        # An Info.plist inside the binary: the signing identifier, a version for `farnsworth version`
+        # when the tool runs outside the app, and the reason macOS may show for the Automation prompt.
+        GENERATE_INFOPLIST_FILE: YES
+        CREATE_INFOPLIST_SECTION_IN_BINARY: YES
+        INFOPLIST_KEY_NSAppleEventsUsageDescription: "The farnsworth tool asks Farnsworth to open, read, organize or send your mail."
+        SKIP_INSTALL: YES
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+    dependencies:
+      - package: FarnsworthUI
+        product: FarnsworthScripting

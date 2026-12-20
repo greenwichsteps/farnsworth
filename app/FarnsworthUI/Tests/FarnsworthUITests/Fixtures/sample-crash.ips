@@ -1,0 +1,122 @@
+{"app_name":"fwcrashprobe","timestamp":"2026-11-11 09:48:46.00 -0800","app_version":"","slice_uuid":"f9862cef-8ddf-3566-86c3-7cd3f0a6405b","build_version":"","platform":1,"share_with_app_devs":0,"is_first_party":1,"bug_type":"309","os_version":"macOS 27.2 (26B123)","roots_installed":0,"incident_id":"00000000-0000-0000-0000-000000000000","name":"fwcrashprobe"}
+{
+  "uptime" : 770000,
+  "procRole" : "Unspecified",
+  "version" : 2,
+  "userID" : 501,
+  "deployVersion" : 210,
+  "modelCode" : "Mac16,12",
+  "coalitionID" : 13429,
+  "osVersion" : {
+    "train" : "macOS 27.2",
+    "build" : "26B123",
+    "releaseType" : "User"
+  },
+  "captureTime" : "2026-11-11 09:48:46.3190 -0800",
+  "codeSigningMonitor" : 2,
+  "incident" : "00000000-0000-0000-0000-000000000000",
+  "pid" : 68709,
+  "translated" : false,
+  "cpuType" : "ARM-64",
+  "procLaunch" : "2026-11-11 09:48:45.9012 -0800",
+  "procStartAbsTime" : 18674851485477,
+  "procExitAbsTime" : 18674859960021,
+  "procName" : "fwcrashprobe",
+  "procPath" : "\/Users\/USER\/*\/fwcrashprobe",
+  "parentProc" : "zsh",
+  "parentPid" : 68697,
+  "coalitionName" : "com.example.terminal",
+  "crashReporterKey" : "00000000-0000-0000-0000-000000000000",
+  "chargingStatus" : {"externalSourceConnected":true},
+  "developerMode" : 1,
+  "responsiblePid" : 32906,
+  "responsibleProc" : "terminal",
+  "codeSigningID" : "fwcrashprobe",
+  "codeSigningTeamID" : "",
+  "codeSigningFlags" : 570556929,
+  "codeSigningValidationCategory" : 10,
+  "codeSigningTrustLevel" : 4294967295,
+  "codeSigningAuxiliaryInfo" : 0,
+  "instructionByteStream" : {"beforePC":"6AUAtej8YNMoAQC14AMFquEDBqrkAwuq5QMJquYDB6rnAwqqsln\/lw==","atPC":"IAAg1CgAgFLoEwC5SKyBUugHAPlIAIBS6AMAOSAaALAAEAKRIxoAsA=="},
+  "bootSessionUUID" : "00000000-0000-0000-0000-000000000000",
+  "wakeTime" : 173557,
+  "sleepWakeUUID" : "00000000-0000-0000-0000-000000000000",
+  "sip" : "enabled",
+  "exception" : {"codes":"0x0000000000000001, 0x0000000183155d78","rawCodes":[1,6494182776],"type":"EXC_BREAKPOINT","signal":"SIGTRAP"},
+  "termination" : {"flags":0,"code":5,"namespace":"SIGNAL","indicator":"Trace\/BPT trap: 5","byProc":"exc handler","byPid":68709},
+  "os_fault" : {"process":"fwcrashprobe"},
+  "extMods" : {"caller":{"thread_create":0,"thread_set_state":0,"task_for_pid":0},"system":{"thread_create":0,"thread_set_state":0,"task_for_pid":0},"targeted":{"thread_create":0,"thread_set_state":0,"task_for_pid":0},"warnings":0},
+  "faultingThread" : 0,
+  "threads" : [{"triggered":true,"id":19344118,"threadState":{"x":[{"value":4310237184},{"value":741},{"value":741},{"value":3},{"value":0},{"value":6156773056},{"value":101},{"value":0},{"value":259},{"value":259},{"value":4310314576},{"value":4310314304},{"value":3544948030472468814},{"value":788},{"value":22},{"value":20501},{"value":10570229804725502000},{"value":4837},{"value":0},{"value":10},{"value":4310309680},{"value":10},{"value":4310309680},{"value":4294967295},{"value":1},{"value":68719460620},{"value":6156774344},{"value":8323607520,"symbolLocation":0,"symbol":"mach_task_self_"},{"value":4314447872}],"flavor":"ARM_THREAD_STATE64","lr":{"value":6494182776},"cpsr":{"value":1610612736},"fp":{"value":6156773328},"sp":{"value":6156773200},"esr":{"value":4060086273,"description":"(Breakpoint) brk 1"},"pc":{"value":6494182776,"matchesCrashFrame":1},"far":{"value":0}},"queue":"com.apple.main-thread","frames":[{"imageOffset":1449336,"symbol":"closure #1 in closure #1 in _assertionFailure(_:_:file:line:flags:)","symbolLocation":412,"imageIndex":1},{"imageOffset":1448124,"symbol":"_assertionFailure(_:_:file:line:flags:)","symbolLocation":236,"imageIndex":1},{"imageOffset":60136,"symbol":"Array._checkSubscript(_:wasNativeTypeChecked:)","symbolLocation":160,"imageIndex":1},{"imageOffset":221100,"symbol":"Array.subscript.getter","symbolLocation":88,"imageIndex":1},{"imageOffset":1892,"sourceLine":1,"sourceFile":"fwcrashprobe.swift","symbol":"level3(_:)","imageIndex":0,"symbolLocation":120},{"imageOffset":1612,"sourceLine":2,"sourceFile":"fwcrashprobe.swift","symbol":"level2()","imageIndex":0,"symbolLocation":20},{"imageOffset":1472,"sourceLine":3,"sourceFile":"fwcrashprobe.swift","symbol":"main","imageIndex":0,"symbolLocation":48},{"imageOffset":204156,"symbol":"start","symbolLocation":6652,"imageIndex":2}]}],
+  "usedImages" : [
+  {
+    "source" : "P",
+    "arch" : "arm64",
+    "base" : 4310106112,
+    "size" : 16384,
+    "uuid" : "f9862cef-8ddf-3566-86c3-7cd3f0a6405b",
+    "path" : "\/Users\/USER\/*\/fwcrashprobe",
+    "name" : "fwcrashprobe"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 6492733440,
+    "size" : 5870928,
+    "uuid" : "ec0c27ec-c327-3027-80fa-2f2ff76c4d52",
+    "path" : "\/usr\/lib\/swift\/libswiftCore.dylib",
+    "name" : "libswiftCore.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 6491025408,
+    "size" : 785540,
+    "uuid" : "d8104ed6-185e-3a2f-ad71-b91eddbe2598",
+    "path" : "\/usr\/lib\/dyld",
+    "name" : "dyld"
+  },
+  {
+    "size" : 0,
+    "source" : "A",
+    "base" : 0,
+    "uuid" : "00000000-0000-0000-0000-000000000000"
+  }
+],
+  "sharedCache" : {
+  "base" : 6486278144,
+  "size" : 7712440320,
+  "uuid" : "b411828b-4450-38e3-973a-afe7b7b5bef5"
+},
+  "vmSummary" : "ReadOnly portion of Libraries: Total=1.6G resident=0K(0%) swapped_out_or_unallocated=1.6G(100%)\nWritable regions: Total=89.9M written=272K(0%) resident=272K(0%) swapped_out=0K(0%) unallocated=89.6M(100%)\n\n                                VIRTUAL   REGION \nREGION TYPE                        SIZE    COUNT (non-coalesced) \n===========                     =======  ======= \nActivity Tracing                   256K        1 \nDeferred Reclaim                  64.0M        1 \nGuard                            385.0G        1 \nMalloc                            17.4M       10 \nMalloc Guard Page                 3616K        4 \nOS Alloc Once                       32K        1 \nStack                             8176K        1 \nStack Guard                       56.0M        1 \n__AUTH                             507K       13 \n__AUTH_CONST                       438K       42 \n__DATA                             306K       32 \n__DATA_CONST                      5065K       41 \n__DATA_DIRTY                       253K       72 \n__LINKEDIT                         1.6G        2 \n__OBJC_RO                        118.5M        1 \n__OBJC_RW                         2740K        1 \n__TEXT                            12.1M       85 \n__TPRO_CONST                       132K        4 \npage table in kernel               272K        1 \nshared memory                       48K        2 \n===========                     =======  ======= \nTOTAL                            386.9G      316 \n",
+  "legacyInfo" : {
+  "threadTriggered" : {
+    "queue" : "com.apple.main-thread"
+  }
+},
+  "logWritingSignature" : "5e96e62efb70429657d2e15bab82d59a33ad2a87",
+  "bug_type" : "309",
+  "roots_installed" : 0,
+  "trmStatus" : 1,
+  "trialInfo" : {
+  "rollouts" : [
+    {
+      "rolloutId" : "64c025b28b7f0e739e4fbe58",
+      "factorPackIds" : [
+
+      ],
+      "deploymentId" : 240000044
+    },
+    {
+      "rolloutId" : "6813dc6e1e50e5344eb573e9",
+      "factorPackIds" : [
+
+      ],
+      "deploymentId" : 240000021
+    }
+  ],
+  "experiments" : [
+
+  ]
+}
+}

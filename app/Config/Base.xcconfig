@@ -1,0 +1,7 @@
+// Every configuration of every target includes this. The client values come from the gitignored
+// Secrets.xcconfig when it exists; "#include?" skips it quietly when it does not (a public checkout).
+#include? "Secrets.xcconfig"
+
+// Empty: our entitlements (shared Keychain group, push), which need our Apple team. A build signed without it
+// sets FARNSWORTH_ENTITLEMENTS_SUFFIX = -Local on the command line (app/BUILDING.md).
+FARNSWORTH_ENTITLEMENTS_SUFFIX =

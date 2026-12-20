@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>Farnsworth</string>
+    <key>CFBundleDisplayName</key>
+    <string>Farnsworth</string>
+    <key>CFBundleIdentifier</key>
+    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+    <key>CFBundleExecutable</key>
+    <string>$(EXECUTABLE_NAME)</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>$(MARKETING_VERSION)</string>
+    <key>CFBundleVersion</key>
+    <string>$(CURRENT_PROJECT_VERSION)</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>15.0</string>
+    <key>NSContactsUsageDescription</key>
+    <string>Farnsworth shows names and photos from your contacts in your mail.</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>Greenwich Steps LLC</string>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <!-- GRE-655: the AppleScript dictionary (Farnsworth.sdef). Apple events are how AppleScript and the
+         farnsworth command line tool reach the app; macOS asks the user once per calling app. -->
+    <key>NSAppleScriptEnabled</key>
+    <true/>
+    <key>OSAScriptingDefinition</key>
+    <string>Farnsworth.sdef</string>
+    <!-- Sparkle updates (founder, 2026-09-29; see Updates.swift). The feed URL is effectively
+         permanent once shipped, which is why it is a dedicated subdomain that can be repointed. -->
+    <key>SUFeedURL</key>
+    <string>https://updates.farnsworthsteps.com/appcast.xml</string>
+    <!-- Our Google OAuth client, from the gitignored app/Config/Secrets.xcconfig; empty without it
+         (a build from the public source: GmailAPI/Secrets.swift). -->
+    <key>FarnsworthGoogleClientID</key>
+    <string>$(FARNSWORTH_GOOGLE_CLIENT_ID)</string>
+    <key>FarnsworthGoogleClientSecret</key>
+    <string>$(FARNSWORTH_GOOGLE_CLIENT_SECRET)</string>
+    <!-- The PUBLIC half of the EdDSA update-signing key (keychain account "farnsworth"). -->
+    <key>SUPublicEDKey</key>
+    <string>sbcSrjSw6nxmhDAPvYd2QDwFCRin+A5P0cwjx/NN74A=</string>
+    <!-- Check daily without first asking permission to check, and ASK before installing. -->
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+    <key>SUScheduledCheckInterval</key>
+    <integer>86400</integer>
+    <key>SUAutomaticallyUpdate</key>
+    <false/>
+    <!-- mailto: links (founder, 2026-09-29). Declaring the scheme is what lets macOS offer Farnsworth
+         as the default email app; `TerminationFlush.application(_:open:)` receives the links. -->
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>com.greenwichsteps.farnsworth.message</string>
+            <key>UTTypeDescription</key>
+            <string>Farnsworth Message</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.content</string>
+            </array>
+        </dict>
+    </array>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>Email Address URL</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>mailto</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.greenwichsteps.farnsworth</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>farnsworth</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>

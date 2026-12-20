@@ -1,0 +1,44 @@
+name: Bug report
+description: Something did not work as it should
+body:
+  - type: markdown
+    attributes:
+      value: This page is public. Leave out anything from your mail, and cover it in screenshots.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Farnsworth version
+      description: From Farnsworth > About.
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+    validations:
+      required: true
+  - type: dropdown
+    id: build
+    attributes:
+      label: Where Farnsworth came from
+      options:
+        - Downloaded from farnsworthsteps.com
+        - Built from this repository
+    validations:
+      required: true
+  - type: dropdown
+    id: signin
+    attributes:
+      label: How the account signs in
+      options:
+        - My own Google Cloud project
+        - Farnsworth's sign-in
+    validations:
+      required: true
