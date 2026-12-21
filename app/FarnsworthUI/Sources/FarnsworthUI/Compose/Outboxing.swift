@@ -23,6 +23,9 @@ public protocol Outboxing: Sendable {
     /// Returns the accounts whose queue could not be drained (GRE-205), rather than throwing: one
     /// account's dead credentials must not stop every other account's mail from going out.
     func flush() async -> [AccountSyncFailure]
+    /// Send everything queued now, Undo Send holds included: for when waiting out a hold would leave the
+    /// message unsent for hours (the app closing, the Mac going to sleep). Same failures as `flush`.
+    func flushIgnoringHolds() async -> [AccountSyncFailure]
     func retry(id: String) async
     func cancel(id: String) async
     /// Take a queued message back during its hold. False means the send already went, which the
@@ -44,6 +47,7 @@ public struct NoOutbox: Outboxing {
     public func enqueueExistingDraft(draftId: String, threadId: String?, toSummary: String, subject: String,
                                      sendAfter: Date?, accountId: String) async throws -> String { "" }
     public func flush() async -> [AccountSyncFailure] { [] }
+    public func flushIgnoringHolds() async -> [AccountSyncFailure] { [] }
     public func retry(id: String) async {}
     public func cancel(id: String) async {}
     public func undo(id: String) async -> Bool { false }

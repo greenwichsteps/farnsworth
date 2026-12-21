@@ -252,13 +252,17 @@ extension MailStore {
     /// `accounts` stays as the same defense-in-depth every other query here applies: a pair outside it
     /// is skipped even though it is one of `refs`, in case a seam ever hands back a hit for an account
     /// nobody asked about. A pair absent from the store is skipped, same as an unknown id always was.
-    public func threadSummaries(refs: [MessageRef], accounts: Set<String>) async throws -> [ThreadSummary] {
+    ///
+    /// `showingTrash` is the mailbox's own (`threadSummaries(labelID:)`): true describes each conversation
+    /// by its trashed messages, so a conversation wholly in Trash has a summary for the Trash list.
+    public func threadSummaries(refs: [MessageRef], accounts: Set<String>,
+                                showingTrash: Bool? = false) async throws -> [ThreadSummary] {
         guard !refs.isEmpty else { return [] }
         let pairsJSON = try Self.pairsJSON(refs)
         return try await summariesViaSQL(threadIDsSQL: """
             SELECT json_extract(value, '$[0]') AS accountId, json_extract(value, '$[1]') AS threadId
             FROM json_each(?)
-            """, arguments: [pairsJSON], accounts: accounts)
+            """, arguments: [pairsJSON], accounts: accounts, showingTrash: showingTrash)
     }
 
     /// `accounts` has no default (GRE-205): see `summariesViaSQL` for what a default hid before.

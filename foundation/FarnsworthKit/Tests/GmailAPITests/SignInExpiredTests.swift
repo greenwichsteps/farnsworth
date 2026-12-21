@@ -132,6 +132,36 @@ final class SignInExpiredTests: XCTestCase {
         XCTAssertTrue(signedIn)
     }
 
+    /// A network that HANGS rather than fails (2026-12-20, live on the mini behind a proxy that never
+    /// answers): launch asks this before showing the mailbox, so the window showed a spinner until
+    /// URLSession's 60 s timeout, over mail already on disk. The answer may not wait on Google for
+    /// long; a sign-in that could not be checked still stands, as offline.
+    func testAStalledNetworkAnswersSoonAndStillHasASignIn() async {
+        let o = GoogleOAuth(accountID: "test-\(UUID().uuidString)")
+        await o.useForTesting(transport: { _ in
+            try? await Task.sleep(for: .seconds(20))
+            throw URLError(.timedOut)
+        }, refreshToken: "refresh-token")
+        let clock = ContinuousClock()
+        let start = clock.now
+        let signedIn = await o.hasSignIn()
+        let waited = clock.now - start
+        XCTAssertTrue(signedIn)
+        XCTAssertLessThan(waited, .seconds(5), "launch waited \(waited) on a stalled token refresh")
+    }
+
+    /// The bounded wait still hears Google's refusal when Google answers in time.
+    func testAQuickRefusalStillReadsAsNoSignInWithinTheWait() async {
+        let o = GoogleOAuth(accountID: "test-\(UUID().uuidString)")
+        await o.useForTesting(transport: { request in
+            try? await Task.sleep(for: .milliseconds(200))
+            let response = HTTPURLResponse(url: request.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!
+            return (Data(#"{"error":"invalid_grant"}"#.utf8), response)
+        }, refreshToken: "refresh-token")
+        let signedIn = await o.hasSignIn()
+        XCTAssertFalse(signedIn)
+    }
+
     func testAServerErrorStillHasASignIn() async {
         let signedIn = await oauth(status: 503, body: "Service Unavailable").hasSignIn()
         XCTAssertTrue(signedIn)

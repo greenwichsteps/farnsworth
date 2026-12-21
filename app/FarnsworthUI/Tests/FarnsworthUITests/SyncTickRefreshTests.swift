@@ -128,6 +128,47 @@ final class SyncTickRefreshTests: XCTestCase {
         r.c.list.rowsByID[.thread(account: account, id: "t-\(id)")]
     }
 
+    // MARK: - The Dock badge with no mailbox window (founder, 2026-12-20)
+
+    /// With no mailbox window open nothing syncs, so the number would go stale: it clears when the last
+    /// window closes.
+    func testClosingTheLastMailboxWindowClearsTheDockBadge() async throws {
+        let r = try await rig()
+        r.c.mailboxWindows = MailboxWindowCount()
+        r.c.syncStarted()
+        XCTAssertEqual(r.spy.badges.last, 1, "precondition: one unread in the Inbox")
+        r.c.syncStopped()
+        XCTAssertEqual(r.spy.badges.last, 0, "the Dock kept a number nothing would update")
+    }
+
+    /// Each window has its own session, so the count is the whole app's: closing one window while
+    /// another is open leaves the badge, which the open window's idle ticks would never put back.
+    func testClosingOneOfTwoWindowsKeepsTheDockBadge() async throws {
+        let one = try await rig(), two = try await rig()
+        let windows = MailboxWindowCount()
+        one.c.mailboxWindows = windows
+        two.c.mailboxWindows = windows
+        one.c.syncStarted()
+        two.c.syncStarted()
+        two.c.syncStopped()
+        XCTAssertNotEqual(two.spy.badges.last, 0, "closing one of two windows cleared the badge")
+        XCTAssertNotEqual(one.spy.badges.last, 0)
+        one.c.syncStopped()
+        XCTAssertEqual(one.spy.badges.last, 0, "the last window closing left the badge")
+    }
+
+    /// A window opening again on the same session shows the number at once, even before a tick that
+    /// changes anything (an idle tick does not refresh the counts).
+    func testAWindowOpeningAgainShowsTheBadgeAgain() async throws {
+        let r = try await rig()
+        r.c.mailboxWindows = MailboxWindowCount()
+        r.c.syncStarted()
+        r.c.syncStopped()
+        XCTAssertEqual(r.spy.badges.last, 0)
+        r.c.syncStarted()
+        XCTAssertEqual(r.spy.badges.last, 1, "the reopened window left the badge cleared")
+    }
+
     // MARK: - Every real change reaches the UI on the tick it lands
 
     func testNewMailIsListedAndBadgedOnTheSameTick() async throws {

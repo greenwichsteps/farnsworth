@@ -326,6 +326,7 @@ final class MailboxCoordinatorTests: XCTestCase {
             func enqueue(to: String, cc: String, bcc: String, subject: String, text: String?, html: String?, attachments: [ComposeAttachment], inReplyTo: String?, references: [String], threadId: String?, sendAfter: Date?, from: String?, accountId: String) async throws -> String { "" }
             func enqueueExistingDraft(draftId: String, threadId: String?, toSummary: String, subject: String, sendAfter: Date?, accountId: String) async throws -> String { "" }
             func flush() async -> [AccountSyncFailure] { flushes += 1; return [] }
+            func flushIgnoringHolds() async -> [AccountSyncFailure] { [] }
             func retry(id: String) async {}
             func cancel(id: String) async {}
             func undo(id: String) async -> Bool { false }
@@ -736,6 +737,7 @@ final class PerAccountSyncFailureTests: XCTestCase {
         func enqueueExistingDraft(draftId: String, threadId: String?, toSummary: String, subject: String,
                                   sendAfter: Date?, accountId: String) async throws -> String { "" }
         func flush() async -> [AccountSyncFailure] { [failure] }
+        func flushIgnoringHolds() async -> [AccountSyncFailure] { [failure] }
         func retry(id: String) async {}
         func cancel(id: String) async {}
         func undo(id: String) async -> Bool { false }
@@ -780,6 +782,68 @@ final class PerAccountSyncFailureTests: XCTestCase {
         let reported = await c.syncFailures
         XCTAssertEqual(reported, [oneFailure],
                        "a clean delta in the same sync erased the reconcile failure it ran alongside")
+    }
+
+    /// A sync whose label reconcile fails offline at first, then succeeds; its delta is always clean.
+    private actor ReconcileOfflineOnceSync: MailSyncing {
+        private let failure: AccountSyncFailure
+        private(set) var reconciles = 0
+        init(failure: AccountSyncFailure) { self.failure = failure }
+        func initialSync(accounts: [String], onProgress: (@Sendable (Int, Int) -> Void)?) async -> [AccountSyncFailure] { [] }
+        func delta() async -> [AccountSyncFailure] { [] }
+        func reconcileLabels() async -> [AccountSyncFailure] {
+            defer { reconciles += 1 }
+            return reconciles == 0 ? [failure] : []
+        }
+    }
+
+    /// Live on the mini, 2026-12-20: launch's label reconcile failed while the network was stalled, then
+    /// every 15 s tick's delta succeeded, yet "Offline." stayed until Wi-Fi went off and on. Only launch,
+    /// becoming active and Synchronize reconcile labels, and the reconcile slot is replaced only by its
+    /// own next report, so a failed reconcile is still owed: the next tick runs it again.
+    func testAFailedReconcileIsRetriedByTheNextTickAndOfflineClears() async throws {
+        let offline = AccountSyncFailure(accountId: "second", email: "b@example.com",
+                                         message: "The Internet connection appears to be offline.", offline: true)
+        let sync = ReconcileOfflineOnceSync(failure: offline)
+        let c = await MailboxCoordinator(store: try await store(), sync: sync)
+
+        await c.syncNow(reconcilingLabels: true)
+        let during = await c.statusLine
+        XCTAssertEqual(during, "Offline.", "sanity: the failed reconcile is reported")
+
+        await c.syncNow(reconcilingLabels: false)   // the 15 s tick, network back
+
+        let reported = await c.syncFailures
+        let line = await c.statusLine
+        let reconciles = await sync.reconciles
+        XCTAssertEqual(reconciles, 2, "a reconcile that failed was not tried again")
+        XCTAssertEqual(reported, [], "a stale reconcile failure outlived a clean sync")
+        XCTAssertNil(line, "the status bar still said \(line ?? "")")
+    }
+
+    /// A hybrid search that could not reach Google says Offline; once a delta reaches that account the
+    /// connection is back, and the search's offline report is stale. Its other failures (Gmail refusing
+    /// the search) are not the delta's to judge and stay until the next search.
+    func testACleanDeltaClearsASearchsOfflineFailureButNotItsOthers() async throws {
+        let offline = AccountSyncFailure(accountId: "second", email: "b@example.com",
+                                         message: "The Internet connection appears to be offline.", offline: true)
+        let c = await MailboxCoordinator(store: try await store(), search: FailingSearch(failure: offline))
+        await c.start()
+        await c.submitSearch("hello")
+        let during = await c.statusLine
+        XCTAssertEqual(during, "Offline.", "sanity: the search's failure is reported")
+
+        await c.syncNow(reconcilingLabels: false)
+
+        let cleared = await c.syncFailures
+        XCTAssertEqual(cleared, [], "a clean delta left the search's offline failure up")
+
+        let other = await MailboxCoordinator(store: try await store(), search: FailingSearch(failure: oneFailure))
+        await other.start()
+        await other.submitSearch("hello")
+        await other.syncNow(reconcilingLabels: false)
+        let kept = await other.syncFailures
+        XCTAssertEqual(kept, [oneFailure], "a clean delta cleared a search failure that was not offline")
     }
 
     /// The transient half of task 11: with nothing more specific to say, the status line -- the same

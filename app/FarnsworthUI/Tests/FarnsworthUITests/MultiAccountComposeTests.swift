@@ -219,6 +219,7 @@ final class MultiAccountComposeTests: XCTestCase {
             return "entry-\(counter)"
         }
         func flush() async -> [AccountSyncFailure] { [] }
+        func flushIgnoringHolds() async -> [AccountSyncFailure] { [] }
         func retry(id: String) async {}
         func cancel(id: String) async {}
         func undo(id: String) async -> Bool { undone.append(id); return true }

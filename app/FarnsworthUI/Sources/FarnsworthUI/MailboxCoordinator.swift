@@ -65,6 +65,9 @@ public final class MailboxCoordinator {
     /// `syncStopped` takes one, never below zero). The session beats while it is above zero (review M1:
     /// two windows on one session, and one closing must not silence the other).
     private var activeSchedulers = 0
+    /// Every session's mailbox windows, counted for the whole app (each window has its own session).
+    /// Settable for tests, which need a count of their own.
+    var mailboxWindows: MailboxWindowCount = .shared
     /// The Mac (or its display) sleeps, so no scheduler polls: no heartbeat (live 2026-11-30, L4).
     private var syncIsAsleep = false
     /// When opening an unread message marks it read (founder, 2026-09-29). Pushed in by `RootView`
@@ -1698,6 +1701,11 @@ public final class MailboxCoordinator {
             let failures = await sync.reconcileLabels()
             guard !Task.isCancelled else { wantsLabelReconcile = true; return }   // still owed
             reconcileFailures = failures
+            // Still owed when it failed (2026-12-20): this slot is replaced only by the next reconcile,
+            // and only launch, becoming active and Synchronize ask for one, so a reconcile that failed
+            // while the network stalled said "Offline." over every clean tick after it. The next tick
+            // runs it again; an account whose sign-in expired fails it without asking Google.
+            if !failures.isEmpty { wantsLabelReconcile = true }
             recomputeSyncFailures()
         }
         // Collected, not swallowed (GRE-205). With several accounts "sync failed" stops being a true
@@ -1717,6 +1725,10 @@ public final class MailboxCoordinator {
         let failures = await sync.delta()
         guard !Task.isCancelled else { return }
         deltaFailures = failures
+        // A delta that reached an account proves the connection is back, so a search's offline report
+        // for it is stale (2026-12-20). Only offline: a search Gmail refused is not the delta's to judge.
+        let reached = Set(walked).subtracting(failures.compactMap(\.accountId))
+        searchFailures.removeAll { $0.offline && $0.accountId.map(reached.contains) == true }
         recomputeSyncFailures()
         // The accounts that delta walked now have a known state (GRE-556): Settings > Accounts says
         // "Checking for mail…" for any account not in here yet, rather than guessing "Up to date".
@@ -2230,6 +2242,7 @@ public final class MailboxCoordinator {
     /// An account set to All Mail notifies about mail the Inbox does not list (a filter skipped it, or
     /// a category tab holds it), so that mail opens in All Mail, which lists everything but spam and
     /// trash, rather than in an Inbox where it would select nothing.
+    /// Mail in Trash or Spam (Spotlight and the command line open any mail) opens in Trash or Spam.
     public func openFromNotification(messageID: String, accountId: String) async {
         guard let message = try? await store.message(id: messageID, accountId: accountId) else { return }
         // Every account notifies, so a banner can name one the sidebar is not showing. Widened to All
@@ -2250,13 +2263,26 @@ public final class MailboxCoordinator {
         }
         let threadID = message.threadId
         let ref = MessageRef(accountId: accountId, id: messageID)
-        let inInbox = ((try? await store.inboxHolds(messages: [ref], accounts: [accountId])) ?? []).contains(ref)
-        let destination: SidebarItem? = inInbox
-            ? sidebar.sections.first?.items.first(where: {
-                if case .systemLabel(let id, _) = $0 { return id == "INBOX" }
+        func mailbox(_ labelID: String) -> SidebarItem? {
+            sidebar.sections.first?.items.first(where: {
+                if case .systemLabel(let id, _) = $0 { return id == labelID }
                 return false
             })
-            : .allMail
+        }
+        // Spotlight and the command line open mail in Trash or Spam too, which All Mail does not list:
+        // opened there, the next reload dropped its row and closed it (review 2026-12-18). So it opens in
+        // its own mailbox. The message's own labels decide, the one it names, not its conversation's.
+        let labels = (try? await store.labelIDs(forMessage: messageID, accountId: accountId)) ?? []
+        let destination: SidebarItem?
+        if labels.contains("TRASH") {
+            destination = mailbox("TRASH") ?? .systemLabel(id: "TRASH", name: "Trash")
+        } else if labels.contains("SPAM") {
+            destination = mailbox("SPAM") ?? .systemLabel(id: "SPAM", name: "Spam")
+        } else if ((try? await store.inboxHolds(messages: [ref], accounts: [accountId])) ?? []).contains(ref) {
+            destination = mailbox("INBOX")
+        } else {
+            destination = .allMail
+        }
         // Over a search too: its results are the rows then, and this mail is not one of them.
         if let destination, selection != destination || isSearching {
             await select(item: destination)
@@ -2296,7 +2322,12 @@ public final class MailboxCoordinator {
     /// tick writes the heartbeat, and this writes one at once, before the first tick.
     public func syncStarted() {
         activeSchedulers += 1
+        mailboxWindows.opened()
         pushHandoff.alive(now())
+        // The last window's close cleared the Dock badge (below), and an idle tick does not refresh the
+        // counts, so a window opening again on this session puts the number back now. Before `start`
+        // there are no counts yet; `start` sets it.
+        if hasStarted { notifications.setBadge(sidebar.unread["INBOX"] ?? 0) }
     }
 
     /// That scheduler stopped (its window closed). When it was the last one, the heartbeat goes now,
@@ -2306,6 +2337,9 @@ public final class MailboxCoordinator {
     public func syncStopped() {
         guard activeSchedulers > 0 else { return }
         activeSchedulers -= 1
+        // The app's last mailbox window closed (founder, 2026-12-20): nothing syncs without one, so the
+        // Dock badge would keep a number nothing updates. A window opened later sets it again.
+        if mailboxWindows.closed() { notifications.setBadge(0) }
         if activeSchedulers == 0 {
             pushHandoff.ended()
             // No scheduler is left to report the wake, so the asleep flag is nobody's now. A window opened
@@ -2323,6 +2357,7 @@ public final class MailboxCoordinator {
         let woke = syncIsAsleep && !asleep
         PerfTrace.log.notice("sync asleep=\(asleep, privacy: .public) was=\(self.syncIsAsleep, privacy: .public) started=\(self.hasStarted, privacy: .public)")
         syncIsAsleep = asleep
+        if asleep { sendHeldBeforeSleep() }
         // Waking warms the big mailboxes again (founder, 2026-12-05): 19 hours after launch Sent read
         // 663 ms off disk, the launch warm-up long pushed out of memory. Before `start` there is
         // nothing to warm against; `start` does its own.
@@ -2676,6 +2711,34 @@ public final class MailboxCoordinator {
 
     /// The newest held send's wake-up (tests wait on it or cancel it).
     var undoSendTask: Task<Void, Never>? { heldSends.last?.task }
+
+    /// The send the last sleep edge started (tests wait on it).
+    private(set) var sleepSendTask: Task<Void, Never>?
+
+    /// How long the send at a sleep edge is waited for before this coordinator stops waiting. Quitting's
+    /// figure (`TerminationFlush.deadline`): macOS gives a few seconds before it sleeps. A send cut off
+    /// here is not canceled; one the network did not take stays queued, past its hold, for the first
+    /// flush after wake.
+    static let sleepSendDeadline: Duration = .seconds(5)
+
+    /// The Mac is going to sleep (founder, 2026-12-20): every held message goes NOW, past its hold, as
+    /// at quit. The hold is a client timer, so a lid closed inside it left the message unsent until the
+    /// first flush after wake, maybe the next morning. Each held send's wake-up is canceled and its Undo
+    /// taken down first, because the outbox no longer holds anything for it to take back. Nothing held
+    /// here, nothing done: every window reports the same edge, and the one that sent holds the sends.
+    private func sendHeldBeforeSleep() {
+        guard !heldSends.isEmpty else { return }
+        for held in heldSends { held.task.cancel() }
+        for id in heldSends.map(\.entryID) { releaseHeldSend(id) }
+        sleepSendTask = Task { @MainActor in
+            await Deadline.wait(Self.sleepSendDeadline) { [weak self] in
+                guard let self else { return }
+                self.outboxFailures = await self.outbox.flushIgnoringHolds()
+                self.recomputeSyncFailures()
+                await self.outboxList.load(accounts: self.scopedAccounts)
+            }
+        }
+    }
 
     /// Returns once nothing is held for Undo. A held send is sent by its own wake-up here, which holds this
     /// coordinator weakly, so a closed window lets its session go only after this (memory pass follow-up,

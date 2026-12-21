@@ -13,6 +13,7 @@ final class OutboxModelTests: XCTestCase {
         func enqueue(to: String, cc: String, bcc: String, subject: String, text: String?, html: String?, attachments: [ComposeAttachment], inReplyTo: String?, references: [String], threadId: String?, sendAfter: Date?, from: String?, accountId: String) async throws -> String { "" }
         func enqueueExistingDraft(draftId: String, threadId: String?, toSummary: String, subject: String, sendAfter: Date?, accountId: String) async throws -> String { "" }
         func flush() async -> [AccountSyncFailure] { [] }
+        func flushIgnoringHolds() async -> [AccountSyncFailure] { [] }
         func undo(id: String) async -> Bool { false }
         func retry(id: String) async { retried = id }
         func cancel(id: String) async { cancelled = id; stored.removeAll { $0.id == id } }

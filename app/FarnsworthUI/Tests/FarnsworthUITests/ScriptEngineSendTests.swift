@@ -62,6 +62,7 @@ final class ScriptEngineSendTests: XCTestCase {
         /// `afterSend` syncs, and every sync flushes the outbox: how a test sees that it ran.
         var flushes: Int { lock.withLock { _flushes } }
         func flush() async -> [AccountSyncFailure] { lock.withLock { _flushes += 1 }; return [] }
+        func flushIgnoringHolds() async -> [AccountSyncFailure] { [] }
         func retry(id: String) async {}
         func cancel(id: String) async {}
         func undo(id: String) async -> Bool { lock.withLock { _undone.append(id) }; return true }

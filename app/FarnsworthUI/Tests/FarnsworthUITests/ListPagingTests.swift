@@ -607,6 +607,36 @@ final class ListPagingTests: XCTestCase {
         }
     }
 
+    /// Mail in Trash or Spam opened from Spotlight or the command line (review 2026-12-18, display
+    /// settings): All Mail lists neither, so opened there its row was dropped at the next reload and the
+    /// conversation closed. It opens in its own mailbox instead. Old enough to lie past page 1 there too.
+    func testTrashAndSpamOpenedFromOutsideTheListStayOpen() async throws {
+        let trash = SidebarItem.systemLabel(id: "TRASH", name: "Trash")
+        let spam = SidebarItem.systemLabel(id: "SPAM", name: "Spam")
+        for mode in [ListMode.conversations, .messages] {
+            for (mailbox, label, message, thread) in [(trash, "TRASH", "sm20", "s20"), (spam, "SPAM", "sm21", "s21")] {
+                for start in [sent, inbox, SidebarItem.allMail] {
+                    let s = try await store()
+                    try await s.upsertLabels([Label(id: "TRASH", name: "TRASH", type: "system"),
+                                              Label(id: "SPAM", name: "SPAM", type: "system")])
+                    // Every Sent message in Trash (even) or Spam (odd): 500 in each, so the opened one lies
+                    // past the first page there as well.
+                    try await s.upsertMessageLabels((1...Self.big).map {
+                        MessageLabel(messageId: "sm\($0)", labelId: $0 % 2 == 0 ? "TRASH" : "SPAM")
+                    })
+                    let c = MailboxCoordinator(store: s, scopeDefaults: .transient())
+                    await c.start()
+                    await c.select(item: start)
+                    await c.setListMode(mode)
+                    await c.openFromNotification(messageID: message, accountId: Account.migratedID)
+                    XCTAssertEqual(c.selection, mailbox, "\(label) from \(start.displayName), \(mode)")
+                    await assertStaysOpen(mode == .conversations ? .thread(thread) : .message(message), c,
+                                          "\(label) from \(start.displayName), \(mode)")
+                }
+            }
+        }
+    }
+
     /// With a search on screen the rows are its results, so the mailbox has to come back first, even
     /// when it is the one the mail is in.
     func testOldMailOpenedOverASearchLeavesTheSearch() async throws {

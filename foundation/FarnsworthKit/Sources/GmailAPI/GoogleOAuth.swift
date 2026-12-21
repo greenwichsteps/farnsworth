@@ -231,11 +231,36 @@ public actor GoogleOAuth: GmailTokenProvider {
     /// refresh that could not reach Google (offline, a 5xx) still counts as signed in: the mail is
     /// local, sync reports the outage, and onboarding cannot fix a network. Answering "did the
     /// refresh succeed" instead sent every offline launch to the sign-in screen (2026-10-15).
+    ///
+    /// **Waits on Google at most `signInCheckLimit`** (2026-12-20). Launch asks this before the window
+    /// shows any mail, and a network that HANGS rather than fails (a captive portal, a proxy that never
+    /// answers) held the window on a spinner until URLSession's 60 s timeout, over mail already on disk.
+    /// A refresh still running at the limit counts as signed in, as offline does; it is left to finish
+    /// (not canceled), so a token it brings back is still kept for the sync that follows.
     public func hasSignIn() async -> Bool {
-        do { return try await refreshedToken() != nil }
-        catch is SignInExpired { return false }
-        catch { return true }
+        let refresh = Task { () -> Bool in
+            do { return try await self.refreshedToken() != nil }
+            catch is SignInExpired { return false }
+            catch { return true }
+        }
+        let race = SignInCheckRace()
+        return await withCheckedContinuation { continuation in
+            race.arm(continuation)
+            let limit = Self.signInCheckLimit
+            let timer = Task {
+                try? await Task.sleep(for: limit)
+                race.finish(true)
+            }
+            Task {
+                race.finish(await refresh.value)
+                timer.cancel()
+            }
+        }
     }
+
+    /// How long `hasSignIn` waits on Google. A healthy token refresh takes well under a second; past
+    /// this the network is stalled, and the mailbox opens from disk while sync reports the outage.
+    static let signInCheckLimit: Duration = .seconds(2)
 
     /// Interactive sign-in for an account whose sign-in expired, keeping its id, its keychain entry
     /// and so all of its mail (founder, 2026-09-29).
@@ -802,5 +827,19 @@ private extension CharacterSet {
         var cs = CharacterSet.alphanumerics
         cs.insert(charactersIn: "-._~")
         return cs
+    }
+}
+
+/// Resumes `GoogleOAuth.hasSignIn` once, for whichever ends first: the refresh or the time limit.
+private final class SignInCheckRace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Bool, Never>?
+    func arm(_ continuation: CheckedContinuation<Bool, Never>) { lock.withLock { self.continuation = continuation } }
+    func finish(_ answer: Bool) {
+        let waiting: CheckedContinuation<Bool, Never>? = lock.withLock {
+            defer { continuation = nil }
+            return continuation
+        }
+        waiting?.resume(returning: answer)
     }
 }

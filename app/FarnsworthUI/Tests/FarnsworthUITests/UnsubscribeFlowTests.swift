@@ -30,6 +30,7 @@ final class UnsubscribeFlowTests: XCTestCase {
         func enqueueExistingDraft(draftId: String, threadId: String?, toSummary: String, subject: String,
                                   sendAfter: Date?, accountId: String) async throws -> String { "" }
         func flush() async -> [AccountSyncFailure] { flushes += 1; return [] }
+        func flushIgnoringHolds() async -> [AccountSyncFailure] { [] }
         func retry(id: String) async {}
         func cancel(id: String) async {}
         func undo(id: String) async -> Bool { true }

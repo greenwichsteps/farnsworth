@@ -4,8 +4,9 @@ import Foundation
 /// a crash took the log with it, and macOS's own report goes to Apple, not to us).
 ///
 /// macOS writes them to ~/Library/Logs/DiagnosticReports as `.ips`: a JSON header line, then a JSON
-/// body. What is sent is a SUMMARY: the exception, the reason the process ended and the crashed thread's
-/// stack. A crash report holds no mail; macOS already masks the user's folder in paths (`/Users/USER`).
+/// body. What is sent is a SUMMARY: the exception, the reason the process ended, the crashed thread's
+/// stack, the processor type and the UUIDs of the binaries a release build's unnamed frames need.
+/// A crash report holds no mail; macOS already masks the user's folder in paths (`/Users/USER`).
 public enum CrashReports {
     public struct Report: Equatable, Sendable {
         /// The file's name, which is how a report is remembered as sent or offered.
@@ -60,6 +61,8 @@ public enum CrashReports {
         lines.append("Crash: \(header["name"] as? String ?? "?") \(version.joined(separator: " ("))\(version.count > 1 ? ")" : "")")
         if let when = header["timestamp"] as? String { lines.append("When: \(when)") }
         if let os = header["os_version"] as? String { lines.append("macOS: \(os)") }
+        // Which slice ran ("ARM-64", "X86-64"): a universal build's two slices have different offsets.
+        if let cpu = body["cpuType"] as? String { lines.append("Processor: \(cpu)") }
         if let e = body["exception"] as? [String: Any] {
             lines.append("Exception: \(e["type"] as? String ?? "?") (\(e["signal"] as? String ?? "?"))")
         }
@@ -86,9 +89,34 @@ public enum CrashReports {
                 lines.append(String(format: "%2d  ", n) + "\(image)  \(where_)")
             }
         }
+        lines += imageLines(images: images, body: body, header: header)
         // Through the log's own scrubber, as everything else Feedback sends (privacy review L1,
         // 2026-11-11): an exception or note could one day quote something private.
         return lines.map(FeedbackLog.scrubbed).joined(separator: "\n")
+    }
+
+    /// What a stripped release build's "offset N" frames are decoded against (review 2026-12-18): the app's
+    /// own binary, and every image an unnamed frame of the crashed thread points into, each as
+    /// "Image: <name> <arch> <UUID> base 0x<load address>". The UUID matches `dwarfdump --uuid` on the kept
+    /// dSYM; the arch and base feed `atos -arch <arch> -o <dSYM> -l <base> <address>`. Never the path: it
+    /// can carry the folder a tester keeps the app in.
+    static func imageLines(images: [[String: Any]], body: [String: Any], header: [String: Any]) -> [String] {
+        var wanted: [Int] = []
+        let own = (body["procName"] as? String) ?? (header["app_name"] as? String) ?? (header["name"] as? String)
+        if let own, let index = images.firstIndex(where: { $0["name"] as? String == own }) { wanted.append(index) }
+        if let threads = body["threads"] as? [[String: Any]], let index = body["faultingThread"] as? Int,
+           threads.indices.contains(index) {
+            for frame in ((threads[index]["frames"] as? [[String: Any]]) ?? []).prefix(maxFrames)
+            where frame["symbol"] == nil {
+                if let i = frame["imageIndex"] as? Int, images.indices.contains(i), !wanted.contains(i) { wanted.append(i) }
+            }
+        }
+        return wanted.map { i in
+            let image = images[i]
+            let base = (image["base"] as? Int).map { "base 0x" + String($0, radix: 16) } ?? "base ?"
+            return "Image: \(image["name"] as? String ?? "?") \(image["arch"] as? String ?? "?") "
+                + "\((image["uuid"] as? String)?.uppercased() ?? "?") \(base)"
+        }
     }
 }
 

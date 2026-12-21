@@ -161,6 +161,9 @@ final class ComposeModelTests: XCTestCase {
         /// How many times the outbox was flushed, so a test can see a hold's own wake-up fire.
         var flushes = 0
         func flush() async -> [AccountSyncFailure] { flushes += 1; return [] }
+        /// How many times everything was sent past its hold (the Mac going to sleep).
+        var holdIgnoringFlushes = 0
+        func flushIgnoringHolds() async -> [AccountSyncFailure] { holdIgnoringFlushes += 1; return [] }
         func retry(id: String) async {}
         func cancel(id: String) async {}
         var undone: String?

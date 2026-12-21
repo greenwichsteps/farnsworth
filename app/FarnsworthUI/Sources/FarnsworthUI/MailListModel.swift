@@ -333,7 +333,10 @@ public final class MailListModel {
                 return nil
             }
             guard !refs.isEmpty else { return [] }
-            var found = (try? await store.threadSummaries(refs: refs, accounts: accounts)) ?? []
+            // Described as the mailbox's own query describes it: in Trash by its trashed messages, else a
+            // conversation wholly in Trash (opened from Spotlight or the command line) has no summary.
+            var found = (try? await store.threadSummaries(refs: refs, accounts: accounts,
+                                                          showingTrash: Self.isTrash(item))) ?? []
             // The Inbox asks its own query (GRE-528): the split is per account and per message, which
             // a row's label union cannot see. A failed read falls back to the label rule rather than
             // dropping the row the user is reading.
@@ -371,6 +374,11 @@ public final class MailListModel {
     /// The Inbox mailbox, whose carried rows are judged by the Inbox query itself (GRE-528).
     private static func isInbox(_ item: SidebarItem) -> Bool {
         if case .systemLabel(let id, _) = item { return id == "INBOX" }
+        return false
+    }
+
+    private static func isTrash(_ item: SidebarItem) -> Bool {
+        if case .systemLabel(let id, _) = item { return id == "TRASH" }
         return false
     }
 

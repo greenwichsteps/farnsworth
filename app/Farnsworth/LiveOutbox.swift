@@ -75,15 +75,15 @@ struct LiveOutbox: Outboxing {
                              store: store, accountId: account.id).flush()
         }.map(AccountSyncFailure.init)
     }
-    /// Send everything queued regardless of its Undo Send hold. Not on the `Outboxing` seam, because
-    /// only the app delegate needs it and only at quit — see `TerminationFlush`.
-    func flushIgnoringHolds() async {
+    /// Send everything queued regardless of its Undo Send hold: at quit (`TerminationFlush`) and when the
+    /// Mac goes to sleep (`MailboxCoordinator.sendHeldBeforeSleep`, founder 2026-12-20).
+    func flushIgnoringHolds() async -> [AccountSyncFailure] {
         let auth = self.auth, store = self.store
-        _ = await AccountFanOut(store: store).each { account in
+        return await AccountFanOut(store: store).each { account in
             let oauth = await auth.oauth(for: account.id)
             await SendOutbox(api: LiveGmailAPI(tokenProvider: SilentTokenProvider(oauth: oauth), account: account.id),
                              store: store, accountId: account.id).flush(ignoringHolds: true)
-        }
+        }.map(AccountSyncFailure.init)
     }
     func retry(id: String) async { await sender(forEntry: id)?.retry(id: id) }
     func cancel(id: String) async { await sender(forEntry: id)?.cancel(id: id) }

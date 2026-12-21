@@ -301,6 +301,46 @@ final class UndoSendAppTests: XCTestCase {
         XCTAssertTrue(c.statusAction?.choices.isEmpty ?? false)
     }
 
+    // MARK: the Mac going to sleep (founder, 2026-12-20: held sends go out when the Mac sleeps)
+
+    /// The hold is a client timer, so a lid closed inside it left the message unsent until the first
+    /// flush after wake, maybe the next morning. Sleep now does what quitting does: every held message
+    /// goes at once, past its hold, and its Undo is taken down, since it could no longer work.
+    func testGoingToSleepSendsEveryHeldMessageNowAndTakesDownItsUndo() async throws {
+        let ob = FakeOutboxing()
+        let c = try await coordinator(ob)
+        await c.afterSend(held("e1", to: "a@x.com", subject: "First", seconds: 30))
+        await c.afterSend(held("e2", to: "b@y.com", subject: "Second", seconds: 30))
+        let wakeUps = c.heldSends.map(\.task)
+        defer { wakeUps.forEach { $0.cancel() } }
+        c.syncStarted()
+
+        c.syncAsleep(true)
+        await c.sleepSendTask?.value
+
+        XCTAssertEqual(ob.holdIgnoringFlushes, 1, "going to sleep left the held messages waiting out their hold")
+        XCTAssertTrue(c.heldSends.isEmpty, "the held sends were still counted as held after they went")
+        XCTAssertNotEqual(c.statusAction?.title, "Undo Send", "Undo Send stayed on offer for a message already sent")
+        for task in wakeUps { await task.value }   // canceled: each ends at once, a hang here is the failure
+    }
+
+    /// Nothing held: sleep sends nothing early and leaves the bar alone. And waking is not sleeping.
+    func testSleepWithNothingHeldAndWakingSendNothingPastAHold() async throws {
+        let ob = FakeOutboxing()
+        let c = try await coordinator(ob)
+        c.syncStarted()
+        c.syncAsleep(true)
+        await c.sleepSendTask?.value
+        XCTAssertEqual(ob.holdIgnoringFlushes, 0)
+
+        await c.afterSend(held("e1", to: "a@x.com", subject: "First", seconds: 30))
+        defer { c.heldSends.forEach { $0.task.cancel() } }
+        c.syncAsleep(false)
+        await c.sleepSendTask?.value
+        XCTAssertEqual(ob.holdIgnoringFlushes, 0, "waking sent a held message before its hold ended")
+        XCTAssertEqual(c.statusAction?.title, "Undo Send")
+    }
+
     /// A choice with nothing to name it by still says which message it is.
     func testAChoiceWithNoRecipientOrSubjectStillReadsAsAMessage() async throws {
         XCTAssertEqual(MailboxCoordinator.heldSendTitle(to: "", subject: ""), "Message with no recipient")

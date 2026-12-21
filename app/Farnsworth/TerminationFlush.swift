@@ -31,7 +31,20 @@ final class TerminationFlush: NSObject, NSApplicationDelegate {
     /// `PushToken.shared`.
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.registerForRemoteNotifications()
+        // Held sends go out when the Mac sleeps (founder, 2026-12-20), as at quit. An open window's
+        // coordinator does this on its own sleep edge and takes its Undo down
+        // (`MailboxCoordinator.sendHeldBeforeSleep`); this covers a send held by a window already
+        // closed, whose coordinator no longer hears the edge. Two flushes at once are safe (the outbox's
+        // atomic claim). Live-verify only, like `outbox` below.
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let outbox = self?.outbox else { return }
+                Task { _ = await outbox.flushIgnoringHolds() }
+            }
+        }
     }
+    private var sleepObserver: (any NSObjectProtocol)?
 
     func application(_ application: NSApplication,
                      didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
@@ -145,7 +158,7 @@ final class TerminationFlush: NSObject, NSApplicationDelegate {
         guard !isTerminating else { return .terminateLater }
         isTerminating = true
         var sendOutbox: (@MainActor @Sendable () async -> Void)?
-        if let outbox { sendOutbox = { await outbox.flushIgnoringHolds() } }
+        if let outbox { sendOutbox = { _ = await outbox.flushIgnoringHolds() } }
         var sendChanges: (@MainActor @Sendable () async -> Void)?
         if let mutations { sendChanges = { _ = await mutations.flush() } }
         Task { @MainActor [sendOutbox, sendChanges] in

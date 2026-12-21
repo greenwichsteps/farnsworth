@@ -79,6 +79,51 @@ final class CrashPromptTests: XCTestCase {
     }
 }
 
+/// A stripped release build's frames read "offset N"; to decode them later against the kept dSYM the summary
+/// must say which processor ran it and which binary (UUID, slice, load address) each such frame is in.
+/// The report is invented: no real crash's content.
+final class CrashSummarySymbolicationTests: XCTestCase {
+    private func report(cpuType: String = "X86-64") -> Data {
+        let header = #"{"name":"Farnsworth","app_name":"Farnsworth","app_version":"0.1.0","build_version":"5","timestamp":"t","os_version":"macOS 15.4"}"#
+        let body = """
+        {"cpuType":"\(cpuType)","procName":"Farnsworth","exception":{"type":"EXC_BREAKPOINT","signal":"SIGTRAP"},
+         "faultingThread":0,
+         "threads":[{"frames":[{"imageIndex":0,"imageOffset":1234567},{"imageIndex":2,"imageOffset":4096},
+                               {"imageIndex":1,"imageOffset":99,"symbol":"-[NSApplication run]"}]},
+                    {"frames":[{"imageIndex":3,"imageOffset":8}]}],
+         "usedImages":[
+          {"source":"P","arch":"x86_64","base":4294967296,"size":9000000,"uuid":"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d","name":"Farnsworth","path":"/Applications/Farnsworth.app/Contents/MacOS/Farnsworth"},
+          {"source":"P","arch":"x86_64","base":140703128616960,"size":100,"uuid":"11111111-2222-4333-8444-555555555555","name":"AppKit","path":"/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit"},
+          {"source":"P","arch":"x86_64","base":4400000000,"size":100,"uuid":"66666666-7777-4888-9999-aaaaaaaaaaaa","name":"FarnsworthKit","path":"/Users/someone/Downloads/Farnsworth.app/Contents/Frameworks/FarnsworthKit"},
+          {"source":"P","arch":"x86_64","base":4500000000,"size":100,"uuid":"bbbbbbbb-cccc-4ddd-8eee-ffffffffffff","name":"Unrelated","path":"/usr/lib/Unrelated"}]}
+        """
+        return Data((header + "\n" + body.replacingOccurrences(of: "\n", with: " ")).utf8)
+    }
+
+    func testTheSummaryNamesTheProcessor() throws {
+        let summary = try XCTUnwrap(CrashReports.summarize(report()))
+        XCTAssertTrue(summary.contains("Processor: X86-64"), summary)
+        XCTAssertTrue(try XCTUnwrap(CrashReports.summarize(report(cpuType: "ARM-64"))).contains("Processor: ARM-64"))
+    }
+
+    func testTheSummaryCarriesTheImagesAnUnnamedFramePointsInto() throws {
+        let summary = try XCTUnwrap(CrashReports.summarize(report()))
+        XCTAssertTrue(summary.contains("Image: Farnsworth x86_64 0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D base 0x100000000"), summary)
+        XCTAssertTrue(summary.contains("Image: FarnsworthKit x86_64 66666666-7777-4888-9999-AAAAAAAAAAAA base 0x10642ac00"), summary)
+        XCTAssertFalse(summary.contains("11111111-2222"), "a named frame's image needs no UUID:\n\(summary)")
+        XCTAssertFalse(summary.contains("BBBBBBBB"), "an image no crashed frame uses is left out:\n\(summary)")
+        XCTAssertFalse(summary.contains("/Users/"), "no paths:\n\(summary)")
+        XCTAssertFalse(summary.contains("/Applications/"), "no paths:\n\(summary)")
+    }
+
+    /// The app's own binary is listed even when every frame is named (a Debug build), so the slice is known.
+    func testTheAppsOwnImageIsListedEvenWhenNoFrameNeedsIt() throws {
+        let summary = try XCTUnwrap(CrashReports.summarize(try Data(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().appendingPathComponent("Fixtures/sample-crash.ips"))))
+        XCTAssertTrue(summary.contains("Image: fwcrashprobe arm64 F9862CEF-8DDF-3566-86C3-7CD3F0A6405B base 0x"), summary)
+    }
+}
+
 final class CrashSummaryScrubTests: XCTestCase {
     /// The crash summary goes through the log's scrubber, as the rest of Feedback does.
     func testTheSummaryIsScrubbed() throws {
