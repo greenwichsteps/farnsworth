@@ -61,8 +61,15 @@ final class EmailVisiblePhotosTests: XCTestCase {
         let web = try XCTUnwrap(webView(in: window.contentView!))
         wait { holder.hasQuote != nil }
         wait { (self.run(web, "document.readyState") as? String) == "complete" }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
-        let result = EmailVisiblePhotos.contentIDs(run(web, EmailVisiblePhotos.script(mark: checkedMark ?? mark)))
+        // Until the answer has held still for half a second (up to 10 s), not a fixed 0.3 s.
+        let script = EmailVisiblePhotos.script(mark: checkedMark ?? mark)
+        var result = EmailVisiblePhotos.contentIDs(run(web, script)), stillSince = Date()
+        let end = Date().addingTimeInterval(10)
+        while Date() < end, Date().timeIntervalSince(stillSince) < 0.5 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            let now = EmailVisiblePhotos.contentIDs(run(web, script))
+            if now != result { result = now; stillSince = Date() }
+        }
         check?(web)
         withExtendedLifetime(window) {}
         return result

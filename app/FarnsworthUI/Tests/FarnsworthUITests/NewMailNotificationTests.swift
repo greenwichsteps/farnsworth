@@ -41,7 +41,7 @@ final class NewMailNotificationTests: XCTestCase {
     /// Posting is deliberately detached from the sync (see `announceNewMail`), so a test cannot read
     /// the spy the instant `syncNow` returns. Bounded, so a regression fails rather than hangs.
     private func postedAlerts(_ spy: Spy, expecting count: Int) async -> [NewMailAlert] {
-        for _ in 0..<200 {
+        for _ in 0..<2000 {
             let posted = await spy.posted()
             if posted.count >= count { return posted }
             try? await Task.sleep(for: .milliseconds(5))

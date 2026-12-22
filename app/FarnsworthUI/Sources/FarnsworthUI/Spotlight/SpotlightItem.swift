@@ -84,6 +84,8 @@ public struct SpotlightItem: Equatable, Sendable {
     public let senderAddress: String?
     public let snippet: String?
     public let date: Date?
+    /// When the message was last opened in Farnsworth (GRE-784): Spotlight ranks by it. Nil when never.
+    public private(set) var lastUsed: Date?
 
     public init(_ message: MessageSummary) {
         identifier = SpotlightIdentity.identifier(for: MessageRef(accountId: message.accountId, id: message.id))
@@ -103,6 +105,13 @@ public struct SpotlightItem: Equatable, Sendable {
         let decoded = Self.hiding(codes, in: rawSnippet)
         snippet = decoded.isEmpty ? nil : decoded
         date = message.date
+    }
+
+    /// This item, marked as last used at `date` (nil leaves it unmarked).
+    public func usedAt(_ date: Date?) -> SpotlightItem {
+        var item = self
+        item.lastUsed = date
+        return item
     }
 
     static func hiding(_ codes: Set<String>, in text: String) -> String {
@@ -143,6 +152,8 @@ public struct SpotlightItem: Equatable, Sendable {
         set.keywords = keywords.isEmpty ? nil : keywords
         set.contentCreationDate = date
         set.contentModificationDate = date
+        // GRE-784: the use signal Spotlight ranks an app's results by.
+        set.lastUsedDate = lastUsed
         let item = CSSearchableItem(uniqueIdentifier: identifier, domainIdentifier: domain, attributeSet: set)
         // CoreSpotlight's default drops an item after a month, silently: mail would vanish from
         // Spotlight with nothing having changed.

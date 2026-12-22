@@ -47,7 +47,19 @@ public enum Keychain {
         // A shared copy that is not this value (a write that read back wrong) would shadow the
         // login copy on every read, so it goes before the login keychain takes the token.
         if s.shared.get(account) != nil, s.shared.get(account) != value { s.shared.delete(account) }
+        // Only a build WITHOUT the group falls back (security review of 51a7d6ec, 2): every older
+        // build reads the login keychain, so a token put there by a build that has the group, after
+        // a write that failed this once, would sign in a published older build. That build keeps
+        // its old token instead, and the next sign-in tries again.
+        guard canFallBackToLogin(s.shared, account: account) else { return }
         s.login.set(value, account: account)
+    }
+
+    /// True for a store that answers "no entitlement" (an outside build) and for test stores that
+    /// cannot say.
+    static func canFallBackToLogin(_ shared: any SecretStore, account: String) -> Bool {
+        guard let probing = shared as? any ProbingSecretStore else { return true }
+        return probing.probe(account) == .missingEntitlement
     }
 
     /// Deletes the login copy of a token whose shared copy was just proven equal, then proves the
@@ -181,6 +193,70 @@ public enum Keychain {
         case .restoredToLogin: return .sharedUnavailable
         case .lost: return .lost
         }
+    }
+}
+
+extension Keychain {
+    public enum GroupMove: Equatable, Sendable {
+        /// The first move: this many items copied (each read back equal), the marker set, the old
+        /// group emptied.
+        case moved(Int)
+        /// Moved on an earlier launch: this many items an older build wrote since were deleted.
+        case emptied(Int)
+        /// A copy or the marker did not land: nothing was deleted; the next launch tries again.
+        case incomplete
+        /// A locked Mac: the items it could read were copied (this many), so the sign-ins work; the
+        /// rest, the marker and emptying the old group wait for a launch that can list everything.
+        case partial(Int)
+        /// The old group could not be listed (locked, or a build without it): nothing was done.
+        case unreadable
+    }
+
+    static let groupMovedMarker = "keychain.groupMoved"
+
+    /// Run at every launch, before anything reads the keychain. The first time, every item in the old
+    /// group (tokens, each account's own Google client, the scripting switches, push state) is copied
+    /// to the new one where the new one has none, each read back equal; only then is a marker set in
+    /// the new group and the old group emptied. Afterward it only empties the old group, so a sign-in
+    /// made on an older build is deleted, never imported: an older build may be run by whoever planted
+    /// a row, and nothing it writes may reach this build.
+    ///
+    /// The user's only copy of a sign-in is never deleted before its copy is proven: any failure
+    /// before the marker deletes nothing and is retried at the next launch. A launch on a locked Mac
+    /// copies the items it can read (every token is after-first-unlock) and stops there: until a
+    /// launch lists the whole group, the first move's rule (copy where the new group has none) holds.
+    public static func moveFromRetiredGroup(from old: some SecretStore = KeychainStore.retired,
+                                            to new: some SecretStore = KeychainStore.shared,
+                                            login: (any SecretStore)? = nil) -> GroupMove {
+        guard let listing = old.listReadable(withPrefix: "") else { return .unreadable }
+        let names = listing.names
+        if new.get(groupMovedMarker) == "1" {
+            for name in names { old.delete(name) }
+            purgeLogin(login, keeping: new)
+            return .emptied(names.count)
+        }
+        var copied = 0
+        for name in names {
+            guard let value = old.get(name) else { return .incomplete }
+            if new.get(name) != nil { continue }
+            guard new.set(value, account: name), new.get(name) == value else { return .incomplete }
+            copied += 1
+        }
+        // A locked Mac: what it could read is in the new group, so the app and its extension find the
+        // sign-ins, but an item it could not list may still be the user's only copy of something.
+        guard listing.complete else { return .partial(copied) }
+        guard new.set("1", account: groupMovedMarker), new.get(groupMovedMarker) == "1" else { return .incomplete }
+        for name in names { old.delete(name) }
+        purgeLogin(login, keeping: new)
+        return .moved(copied)
+    }
+
+    /// Older builds read the login keychain too (security review of 51a7d6ec, 2): every login copy of
+    /// an item the new group holds goes, even one that differs, since the new group's is the one in
+    /// use. A login item the new group lacks is someone's only copy and waits for `migrateToShared`.
+    private static func purgeLogin(_ login: (any SecretStore)?, keeping new: some SecretStore) {
+        guard let login, let names = login.listAccounts(withPrefix: "") else { return }
+        for name in names where new.get(name) != nil { login.delete(name) }
     }
 }
 

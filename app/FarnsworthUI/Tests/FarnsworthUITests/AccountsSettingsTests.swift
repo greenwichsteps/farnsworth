@@ -75,7 +75,7 @@ final class AccountsSettingsTests: XCTestCase {
     actor Done { private(set) var isSet = false; func set() { isSet = true } }
 
     private func waitFor(_ predicate: () async -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while Date() < deadline {
             if await predicate() { return true }
             try? await Task.sleep(for: .milliseconds(1))

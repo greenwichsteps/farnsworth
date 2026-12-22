@@ -44,7 +44,10 @@ final class WideEmailHeightTests: XCTestCase {
     /// vertically (0 when it fits) and the horizontal bar's thickness (the guard that the bar is real).
     private func fit(_ web: WKWebView, to height: Double) async throws -> (overflow: Double, bar: Double) {
         web.frame.size.height = height
-        try await Task.sleep(for: .milliseconds(200))
+        // Until the page has laid out at the new size (up to 10 s), not a fixed 200 ms.
+        for _ in 0..<500 where try await eval(web, "window.innerHeight") != height.rounded() {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         let overflow = try await eval(web, "document.scrollingElement.scrollHeight - document.scrollingElement.clientHeight")
         let bar = try await eval(web, "window.innerHeight - document.scrollingElement.clientHeight")
         return (overflow, bar)

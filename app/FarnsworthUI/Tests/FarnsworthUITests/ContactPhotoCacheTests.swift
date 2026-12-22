@@ -114,7 +114,7 @@ final class ContactPhotoCacheTests: XCTestCase {
         let cache = ContactPhotoCache(directory: dir, fetcher: f)
         let url = "https://lh3.googleusercontent.com/held.png"
         let fetch = Task { await cache.imageData(for: url) }
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while !f.started && Date() < deadline { try? await Task.sleep(for: .milliseconds(1)) }
         XCTAssertTrue(f.started)
         // The file lands while the key is still in flight (as between the write and the bookkeeping).

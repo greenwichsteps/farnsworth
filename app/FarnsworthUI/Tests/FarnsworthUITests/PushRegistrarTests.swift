@@ -507,7 +507,8 @@ final class PushRegistrarTests: XCTestCase {
         await r.refreshAll()
         XCTAssertTrue(world.calls.isEmpty)
         gate.open()
-        try await Task.sleep(for: .milliseconds(50))
+        // The shared wait's answer lands on the registrar (up to 10 s; a fixed 50 ms was a guess).
+        for _ in 0..<1000 where await r.isWaitingForToken { try await Task.sleep(for: .milliseconds(10)) }
         await r.refreshAll()
         XCTAssertEqual(world.paths("register").first?["apnsToken"], "beef")
         // Once answered, a run asks the source afresh (it answers at once when the token is known).
@@ -696,13 +697,24 @@ final class PushRegistrarTests: XCTestCase {
         let first = Task { await r.refreshAll() }
         while gate.arrived < 1 { try await Task.sleep(for: .milliseconds(5)) }
         // Five more while the first run is held at the relay.
-        let more = (0..<5).map { _ in Task { await r.refreshAll() } }
+        let returned = CallCount()
+        let more = (0..<5).map { _ in Task { await r.refreshAll(); returned.add() } }
         while await !r.isRefreshQueued { try await Task.sleep(for: .milliseconds(5)) }
-        try await Task.sleep(for: .milliseconds(50))
+        // One of the five queued; the other four return at once. Every call is in before the gate opens.
+        for _ in 0..<1000 where returned.count < 4 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(returned.count, 4, "the calls during a run did not all coalesce")
         gate.open()
         await first.value
         for task in more { await task.value }
 
         XCTAssertEqual(world.paths("register").count, 2, "one run, then exactly one more")
     }
+}
+
+/// Counts calls from any thread.
+private final class CallCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    func add() { lock.withLock { n += 1 } }
+    var count: Int { lock.withLock { n } }
 }

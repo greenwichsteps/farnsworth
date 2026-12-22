@@ -190,14 +190,14 @@ final class BannerClickTests: XCTestCase {
         var up = false, asked = 0
         let clicks = BannerClicks(ready: { up ? c : nil }, openMailbox: { asked += 1; up = true })
         clicks.receive(.message(MessageRef(accountId: b, id: "old")))
-        for _ in 0..<200 where c.selectedTarget == nil { try await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<2000 where c.selectedTarget == nil { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(c.selectedTarget, .message(account: b, id: "old"))
         XCTAssertEqual(asked, 1)
         clicks.receive(.app)
         XCTAssertEqual(asked, 1, "a window is up: no second one")
         up = false
         clicks.receive(.app)
-        for _ in 0..<200 where asked < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<2000 where asked < 2 { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(asked, 2)
     }
 }

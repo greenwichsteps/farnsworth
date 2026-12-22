@@ -22,7 +22,7 @@ final class LabelReconciliationPerfTests: XCTestCase {
     private func fixture(messages n: Int) async throws -> (MailStore, URL, [String: Set<String>]) {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("farnsworth-reconcile-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let store = try MailStore.onDisk(at: dir.appendingPathComponent("mail.sqlite"))
+        let store = try MailStore.onDisk(at: dir.appendingPathComponent("mail.sqlite"), queue: .ephemeral())
         try await store.upsertAccount(Account(id: account, email: "b@example.com", sortIndex: 1))
         try await store.upsertLabels(Self.shape.map { Label(id: $0.label, name: $0.label, type: "system", accountId: account) })
         var members: [String: Set<String>] = [:]

@@ -2,14 +2,92 @@ import SwiftUI
 
 /// Middle-column pane shown when the sidebar selection is `.outbox`. Lists queued/sending/failed
 /// sends with Retry (failed/queued) and Cancel (confirmed first, never while sending) actions,
-/// mirroring `MailRowView`'s palette usage.
+/// mirroring `MailRowView`'s palette usage. A row that failed the queue's check shows "Needs your
+/// OK" with Open Draft and Discard instead (fix round 2026-12-20: fail visible).
 struct OutboxListView: View {
     @Environment(\.palette) private var palette
     let coordinator: MailboxCoordinator
 
     var body: some View {
-        List(coordinator.outboxList.entries) { entry in
-            OutboxRowView(entry: entry, coordinator: coordinator)
+        VStack(spacing: 0) {
+            List(coordinator.outboxList.entries) { entry in
+                if entry.needsYourOK {
+                    NeedsYourOKRowView(entry: entry, draftGone: coordinator.outboxList.goneDrafts.contains(entry.id),
+                                       openDraft: {
+                                           Task {
+                                               await coordinator.outboxList.openDraft(
+                                                   id: entry.id, accounts: coordinator.scopedAccounts) { id, account in
+                                                       coordinator.compose(.editDraft(messageID: id, accountId: account))
+                                                   }
+                                           }
+                                       },
+                                       discard: {
+                                           Task { await coordinator.outboxList.discard(id: entry.id, accounts: coordinator.scopedAccounts) }
+                                       })
+                } else {
+                    OutboxRowView(entry: entry, coordinator: coordinator)
+                }
+            }
+            if let notice = coordinator.outboxList.notice {
+                Text(notice)
+                    .font(DSFont.sans(FontSize.xs))
+                    .foregroundStyle(palette.danger.color)
+                    .padding(Space.s2)
+            }
+        }
+    }
+}
+
+/// A send the queue's check refused (`MailStore.QueueSigner`): never sent from here. Open Draft opens
+/// the draft as Gmail has it in compose, where the user sees the real recipients and text and sends
+/// it the normal way; Discard drops the row and keeps the draft in Drafts. The recipient and subject
+/// shown come from the row, which another program may have written, so nothing is sent on them.
+struct NeedsYourOKRowView: View {
+    @Environment(\.palette) private var palette
+    let entry: OutboxUIEntry
+    let draftGone: Bool
+    let openDraft: () -> Void
+    let discard: () -> Void
+    @State private var confirmingDiscard = false
+
+    var body: some View {
+        // One column, buttons under the text: the list can be as narrow as `MailboxColumns.listMin`.
+        VStack(alignment: .leading, spacing: Space.s1) {
+            Text(OutboxModel.needsYourOK)
+                .font(DSFont.sans(FontSize.xs, weight: .medium))
+                .padding(.horizontal, Space.s2)
+                .background(Capsule().fill(palette.danger.color.opacity(0.12)))
+                .foregroundStyle(palette.danger.color)
+            Text(entry.to)
+                .font(DSFont.sans(FontSize.sm, weight: .medium))
+                .foregroundStyle(palette.text.color)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Text(entry.subject.isEmpty ? "(no subject)" : entry.subject)
+                .font(DSFont.sans(FontSize.sm, weight: .regular))
+                .foregroundStyle(palette.textMuted.color)
+                .lineLimit(1)
+            Text(draftGone ? OutboxModel.draftGoneExplanation : OutboxModel.needsYourOKExplanation)
+                .font(DSFont.sans(FontSize.xs))
+                .foregroundStyle(palette.textMuted.color)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: Space.s1) {
+                if !draftGone {
+                    Button("Open Draft", action: openDraft)
+                        .buttonStyle(.bordered)
+                }
+                Button("Discard") { confirmingDiscard = true }
+                    .buttonStyle(.bordered)
+                    .tint(.red)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, Space.s1)
+        .confirmationDialog(OutboxModel.discardConfirmationTitle, isPresented: $confirmingDiscard) {
+            Button("Discard", role: .destructive, action: discard)
+            Button("Keep", role: .cancel) {}
+        } message: {
+            Text(OutboxModel.discardConfirmationMessage)
         }
     }
 }

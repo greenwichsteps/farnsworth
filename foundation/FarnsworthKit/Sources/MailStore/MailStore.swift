@@ -14,21 +14,40 @@ public final class MailStore: Sendable {
     let flushJournal = FlushJournal()
     /// Whether `resetSendingOutboxRowsOnce` has run on this store.
     let sendingRowsReset = Mutex<Bool>(false)
+    /// Outbox rows already 'sending' when this store opened: a crash may have left them on their way
+    /// to Gmail, so Cancel and Undo refuse them until `resetSendingOutboxRows` (fix round L9).
+    let strandedSending = Mutex<Set<String>>([])
+    /// Signs every queued send and change this store writes, and checks them on the way out
+    /// (`QueueSigner`, `MailStore+SignedQueue.swift`).
+    let queueSigner: QueueSigner
 
-    /// In-memory store (tests).
+    /// In-memory store (tests). A key and ledger for this process: nothing outlives it.
     public convenience init() throws {
         try self.init(DatabaseQueue())
     }
 
-    /// On-disk WAL store (production).
-    public static func onDisk(at url: URL) throws -> MailStore {
+    /// On-disk WAL store (production). `queue` has no default: a key made up here would refuse
+    /// every row queued on an earlier launch. The app reads it from the keychain.
+    public static func onDisk(at url: URL, queue: QueueProtection) throws -> MailStore {
         let pool = try DatabasePool(path: url.path)
-        return try MailStore(pool)
+        return try MailStore(pool, queue: queue)
     }
 
-    public init(_ dbWriter: any DatabaseWriter) throws {
+    /// `queue` defaults to a key and ledger for this process, for tests on a store that does not
+    /// outlive them; a test that reopens a store and reads its queue passes the same value both times.
+    ///
+    /// The key is settled here, with the store open (`QueueProtection.resolvingKey`): a keychain with
+    /// no key gets one only when no queued row carries a MAC.
+    public init(_ dbWriter: any DatabaseWriter, queue: QueueProtection = .ephemeral()) throws {
         self.dbWriter = dbWriter
         try Self.migrator.migrate(dbWriter)
+        let (stranded, signed) = try dbWriter.read { db in
+            (try String.fetchAll(db, sql: "SELECT id FROM send_outbox WHERE status = 'sending'"),
+             Self.signedRowsExist(db))
+        }
+        self.queueSigner = QueueSigner(queue.resolvingKey(signedRowsExist: signed))
+        strandedSending.withLock { $0 = Set(stranded) }
+        Self.pruneQueueLedger(in: dbWriter, signer: queueSigner)
         // After the migrator, so opening a store does not itself count as a change.
         dbWriter.add(transactionObserver: changes, extent: .observerLifetime)
     }
@@ -271,15 +290,29 @@ public final class MailStore: Sendable {
     /// It THROWS rather than skipping when the message is unknown (in this account), which is the
     /// opposite of `link`'s choice and deliberate: a label for mail we do not have says nothing, but a
     /// queued change we silently drop is the user's action disappearing.
+    ///
+    /// Signed, with an id already SAVED in the ledger (`QueueSigner.takeID`, fix round M4), before
+    /// the INSERT: a flush reading between the two never refuses it, and a crash after the insert
+    /// loses nothing. If no id can be saved this throws, and the caller's whole write rolls back.
+    /// The row's `accountId` comes from the message, which the WHERE pins to `accountId`, so the MAC
+    /// is over the values the row will hold. The caller saves the ledger's record of the row after its
+    /// transaction (`queueWrite`).
     static func enqueue(messageID: String, accountId: String, add: [String], remove: [String],
-                        operation: String = "modify", in db: Database) throws {
+                        operation: String = "modify", signer: QueueSigner, in db: Database) throws {
+        let id = try signer.takeID(for: QueueLedgerRow(accountId: accountId, messageId: messageID))
+        let addLabels = add.joined(separator: ","), removeLabels = remove.joined(separator: ",")
+        let createdAt = QueueSigner.stored(Date())
+        let mac = signer.mac(mutationID: id, accountId: accountId, messageId: messageID, operation: operation,
+                             addLabels: addLabels, removeLabels: removeLabels, createdAt: createdAt)
         try db.execute(sql: #"""
             INSERT INTO pending_mutation (id, accountId, messageId, addLabels, removeLabels,
-                                          attempts, createdAt, operation, lastAttemptAt)
-            SELECT ?, accountId, id, ?, ?, 0, ?, ?, NULL FROM message WHERE id = ? AND accountId = ?
-            """#, arguments: [UUID().uuidString, add.joined(separator: ","), remove.joined(separator: ","),
-                              Date(), operation, messageID, accountId])
-        guard db.changesCount == 1 else { throw MutationQueueError.unknownMessage(messageID) }
+                                          attempts, createdAt, operation, lastAttemptAt, mac)
+            SELECT ?, accountId, id, ?, ?, 0, ?, ?, NULL, ? FROM message WHERE id = ? AND accountId = ?
+            """#, arguments: [id, addLabels, removeLabels, createdAt, operation, mac, messageID, accountId])
+        guard db.changesCount == 1 else {
+            signer.revoke([id])
+            throw MutationQueueError.unknownMessage(messageID)
+        }
     }
 
     public enum MutationQueueError: Error, LocalizedError, Equatable {
@@ -383,6 +416,9 @@ public final class MailStore: Sendable {
     /// would delete every account's message carrying one of these ids, and a collision would take the
     /// wrong mailbox's mail with it. **No default** (GRE-205 Task 8): every caller must name the
     /// account it is deleting from.
+    ///
+    /// Their queued changes go with them (the cascade), and leave the queue's ledger after the
+    /// commit, found by what the ledger recorded for each (`QueueLedgerRow`), not by the database.
     public func deleteMessages(ids: [String], accountId: String) async throws {
         guard !ids.isEmpty else { return }
         try await dbWriter.write { db in
@@ -390,6 +426,8 @@ public final class MailStore: Sendable {
                 DELETE FROM message WHERE accountId = ? AND id IN (\(databaseQuestionMarks(count: ids.count)))
                 """, arguments: StatementArguments([accountId] + ids))
         }
+        queueSigner.revoke(accountId: accountId, messageIds: Set(ids))
+        queueSigner.persistSoon()
     }
 
     // MARK: Bodies
@@ -1286,6 +1324,18 @@ public final class MailStore: Sendable {
         // ("never captured") and fills in as it re-syncs or is opened.
         migrator.registerMigration("addSenderAuthenticated") { db in
             try db.alter(table: "message") { t in t.add(column: "senderAuthenticated", .boolean) }
+        }
+        // Security review 2026-12-18 #7.4: each queued send and change carries a MAC
+        // (`QueueSigner`). A row without one (an older build's, or a program's) is never sent or
+        // applied on its own: a send waits for the user's OK, a change is removed and reported.
+        migrator.registerMigration("addQueueMac") { db in
+            try db.alter(table: "send_outbox") { t in t.add(column: "mac", .text) }
+            try db.alter(table: "pending_mutation") { t in t.add(column: "mac", .text) }
+        }
+        // Fix round 2026-12-20 (L10): the first signing commit (1107b283, dev Macs only) kept a marker
+        // table under the same migration name. Nothing reads it; it goes.
+        migrator.registerMigration("dropQueueLegacySign") { db in
+            try db.execute(sql: "DROP TABLE IF EXISTS queue_legacy_sign")
         }
         return migrator
     }

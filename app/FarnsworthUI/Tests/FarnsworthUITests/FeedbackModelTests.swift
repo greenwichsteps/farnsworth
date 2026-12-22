@@ -222,20 +222,41 @@ final class FeedbackModelReviewTests: XCTestCase {
         XCTAssertNotEqual(ids[0], ids[1])
     }
 
+    /// A sender whose every answer the test releases by hand, so the order of the answers is the test's,
+    /// not the clock's (a fixed-latency fake made this test fail on GitHub's macOS 26 runner).
+    private actor HeldSender: FeedbackSending {
+        private var held: [CheckedContinuation<FeedbackSendResult, Never>] = []
+        func send(_ report: FeedbackReport) async -> FeedbackSendResult {
+            await withCheckedContinuation { held.append($0) }
+        }
+        var calls: Int { held.count }
+        func answer(_ call: Int, _ result: FeedbackSendResult) { held[call].resume(returning: result) }
+    }
+
     /// Re-review M1: Cancel, then Send again at once; the first send's late answer must not touch the second.
     func testACancelledSendsLateAnswerDoesNotResetANewerSend() async throws {
-        let m = await model(GatedSender([.failed, .sent]))
+        let sender = HeldSender()
+        let m = await model(sender)
         m.beginSend()
-        for _ in 0..<50 where m.phase != .sending { try await Task.sleep(nanoseconds: 10_000_000) }
+        try await waitUntil { await sender.calls == 1 }
         m.cancelSend()
         m.beginSend()
-        for _ in 0..<50 where m.phase != .sending { try await Task.sleep(nanoseconds: 10_000_000) }
+        try await waitUntil { await sender.calls == 2 }
         XCTAssertEqual(m.phase, .sending)
-        // The cancelled send's answer (.failed) arrives first; it must not move the phase.
-        try await Task.sleep(nanoseconds: 150_000_000)
+        // The cancelled send's answer arrives first; it must not move the phase.
+        await sender.answer(0, .failed)
+        for _ in 0..<20 { await Task.yield() }
+        try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(m.phase, .sending)
-        for _ in 0..<100 where m.phase == .sending { try await Task.sleep(nanoseconds: 10_000_000) }
+        await sender.answer(1, .sent)
+        try await waitUntil { m.phase == .sent }
         XCTAssertEqual(m.phase, .sent)
+    }
+
+    /// Polls a condition for up to 10 s: long enough for any runner, and it returns as soon as it holds.
+    private func waitUntil(_ condition: @MainActor () async -> Bool) async throws {
+        for _ in 0..<1000 { if await condition() { return }; try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTFail("timed out")
     }
 
     /// M8: Cancel during a send stops it and gives the form back, untouched.

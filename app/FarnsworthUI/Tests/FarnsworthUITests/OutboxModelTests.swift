@@ -17,6 +17,11 @@ final class OutboxModelTests: XCTestCase {
         func undo(id: String) async -> Bool { false }
         func retry(id: String) async { retried = id }
         func cancel(id: String) async { cancelled = id; stored.removeAll { $0.id == id } }
+        var cancelRefused: OutboxTakeBack?
+        func cancelOutcome(id: String) async -> OutboxTakeBack {
+            if let cancelRefused { cancelled = id; return cancelRefused }
+            await cancel(id: id); return .done
+        }
         func entries(accounts: Set<String>) async -> [OutboxUIEntry] {
             requestedAccounts.append(accounts)
             return stored
@@ -48,6 +53,38 @@ final class OutboxModelTests: XCTestCase {
     }
 
     /// The confirmation says what Cancel does: deleted for good, not moved to Trash.
+    /// Final review I2: a Cancel refused because another copy is open says so; the row stays listed.
+    func testARefusedCancelSaysWhyAndTheRowStays() async {
+        let ob = FakeOutboxing([OutboxUIEntry(id: "a", to: "x", subject: "s", status: "failed", error: "e")])
+        ob.cancelRefused = .refused(anotherCopy: true)
+        let m = OutboxModel(outbox: ob)
+        await m.load(accounts: [Account.migratedID])
+        await m.cancel(id: "a", accounts: [Account.migratedID])
+        XCTAssertEqual(m.notice, OutboxModel.cancelRefusedAnotherCopy)
+        XCTAssertEqual(m.entries.map(\.id), ["a"])
+    }
+
+    func testACancelThatLostTheRaceSaysSo() async {
+        let ob = FakeOutboxing([OutboxUIEntry(id: "a", to: "x", subject: "s", status: "failed", error: "e")])
+        ob.cancelRefused = .tooLate
+        let m = OutboxModel(outbox: ob)
+        await m.load(accounts: [Account.migratedID])
+        await m.cancel(id: "a", accounts: [Account.migratedID])
+        XCTAssertEqual(m.notice, OutboxModel.cancelTooLate)
+    }
+
+    func testACancelThatWorkedClearsAnEarlierNotice() async {
+        let ob = FakeOutboxing([OutboxUIEntry(id: "a", to: "x", subject: "s", status: "failed", error: "e"),
+                                OutboxUIEntry(id: "b", to: "x", subject: "s", status: "failed", error: "e")])
+        ob.cancelRefused = .refused(anotherCopy: false)
+        let m = OutboxModel(outbox: ob)
+        await m.load(accounts: [Account.migratedID])
+        await m.cancel(id: "a", accounts: [Account.migratedID])
+        ob.cancelRefused = nil
+        await m.cancel(id: "b", accounts: [Account.migratedID])
+        XCTAssertNil(m.notice)
+    }
+
     func testTheCancelConfirmationSaysItIsPermanent() {
         XCTAssertTrue(OutboxModel.cancelConfirmationMessage.contains("permanently"))
         XCTAssertTrue(OutboxModel.cancelConfirmationMessage.contains("not moved to Trash"))

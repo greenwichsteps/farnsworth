@@ -82,7 +82,10 @@ enum ShowcaseLaunch {
     /// The sample store, seeded on first use (seeding is idempotent, so a reopen just refreshes dates).
     @MainActor static func store(at dir: URL) async throws -> MailStore {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let store = try MailStoreRegistry.store(at: dir.appendingPathComponent("mail.sqlite"))
+        // No keychain here (sample mail only): a key for this process; anything an earlier run left
+        // queued is refused and dropped, which sample mail can afford.
+        let store = try MailStoreRegistry.store(at: dir.appendingPathComponent("mail.sqlite"),
+                                                queue: { .ephemeral() })
         try await ShowcaseMailbox.seed(into: store)
         return store
     }

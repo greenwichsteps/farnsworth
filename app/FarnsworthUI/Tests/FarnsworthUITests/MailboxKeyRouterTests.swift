@@ -46,7 +46,13 @@ final class MailboxKeyRouterTests: XCTestCase {
         return (window, table)
     }
 
-    private func settle() async { try? await Task.sleep(for: .milliseconds(250)) }
+    /// Waits for what the keys started: the router's last command, then the open of the next row it may
+    /// cause. A fixed 250 ms sleep here failed on a slow CI runner. With no command, nothing to wait for.
+    private func settle(_ router: MailboxKeyRouter? = nil, _ c: MailboxCoordinator? = nil) async {
+        await router?.lastCommand?.value
+        await c?.openSuccessorTask?.value
+        await Task.yield()
+    }
 
     // MARK: Review Focus 1: typing is never hijacked
 
@@ -65,7 +71,7 @@ final class MailboxKeyRouterTests: XCTestCase {
             let event = key(ch, ch == "#" ? .shift : [], in: window)
             XCTAssertTrue(router.handle(event) === event, "'\(ch)' was taken from a text field")
         }
-        await settle()
+        await settle(router, c)
         XCTAssertEqual(c.list.rows.count, rows, "nothing archived or trashed")
         XCTAssertEqual(c.searchFocusRequests, searches)
         XCTAssertNil(c.composeIntent, "nothing composed")
@@ -146,7 +152,7 @@ final class MailboxKeyRouterTests: XCTestCase {
             let event = key(ch, ["#", "!"].contains(ch) ? .shift : [], in: f.window)
             XCTAssertTrue(router.handle(event) === event, "'\(ch)' was taken from a textarea in an email")
         }
-        await settle()
+        await settle(router, c)
         XCTAssertEqual(c.list.rows.count, rows, "nothing archived, trashed or reported")
         XCTAssertEqual(c.searchFocusRequests, searches)
         XCTAssertNil(c.composeIntent, "nothing replied to")
@@ -162,7 +168,7 @@ final class MailboxKeyRouterTests: XCTestCase {
         let router = MailboxKeyRouter(coordinator: c, window: window)
         let event = key("e", in: window)
         XCTAssertTrue(router.handle(event) === event)
-        await settle()
+        await settle(router, c)
         XCTAssertEqual(c.list.rows.count, 4)
     }
 
@@ -175,7 +181,7 @@ final class MailboxKeyRouterTests: XCTestCase {
         XCTAssertNotNil(router.handle(key("e", in: window)))
         c.keyboardPreset = .gmail
         XCTAssertNil(router.handle(key("e", in: window)), "the same router, the next key, no relaunch")
-        await settle()
+        await settle(router, c)
         XCTAssertEqual(c.list.rows.count, 3)
     }
 
@@ -210,7 +216,7 @@ final class MailboxKeyRouterTests: XCTestCase {
         await c.select(first)
         let router = MailboxKeyRouter(coordinator: c, window: window)
         XCTAssertNil(router.handle(key("e", in: window)), "consumed")
-        await settle()
+        await settle(router, c)
         XCTAssertFalse(c.list.rows.map(\.id).contains(first))
         XCTAssertEqual(c.selectedTarget, second)
     }
@@ -227,7 +233,7 @@ final class MailboxKeyRouterTests: XCTestCase {
             XCTAssertNil(router.handle(key("e", repeat: true, in: window)),
                          "a held `e` still has a shortcut: its repeats must not reach type-select")
         }
-        await settle()
+        await settle(router, c)
         XCTAssertEqual(c.list.rows.count, 3, "one archive, not six")
     }
 
@@ -240,7 +246,7 @@ final class MailboxKeyRouterTests: XCTestCase {
         await c.select(first)
         let router = MailboxKeyRouter(coordinator: c, window: window)
         XCTAssertNil(router.handle(key("e", in: window)), "archive does not apply in Sent, but `e` is bound")
-        await settle()
+        await settle(router, c)
         XCTAssertEqual(c.selectedTarget, first, "the selection did not jump to a sender starting with E")
         XCTAssertEqual(table.selectedRow, 0)
         let unbound = key("w", in: window)
@@ -254,13 +260,13 @@ final class MailboxKeyRouterTests: XCTestCase {
         let (window, table) = try hostedList(c)
         let first = c.list.rows[0].id
         await c.select(first)
-        await settle()
+        await settle(nil, c)
         let router = MailboxKeyRouter(coordinator: c, window: window)
         for (ch, mods) in [("x", []), ("m", []), ("R", .shift), ("*", .shift), ("]", [])]
             as [(String, NSEvent.ModifierFlags)] {
             XCTAssertNil(router.handle(key(ch, mods, in: window)), "'\(ch)' reached type-select")
         }
-        await settle()
+        await settle(router, c)
         XCTAssertEqual(c.selectedTarget, first, "the selection did not move")
         XCTAssertEqual(table.selectedRow, 0)
         XCTAssertEqual(c.list.rows.count, 4, "a reserved key does nothing else")
@@ -274,13 +280,13 @@ final class MailboxKeyRouterTests: XCTestCase {
         let (window, _) = try hostedList(c)
         let ids = c.list.rows.map(\.id)
         await c.select(ids[0])
-        await settle()
+        await settle(nil, c)
         let router = MailboxKeyRouter(coordinator: c, window: window)
         XCTAssertNil(router.handle(key("j", in: window)))
-        await settle()
+        await settle(router, c)
         XCTAssertEqual(c.selectedTarget, ids[1])
         XCTAssertNil(router.handle(key("k", in: window)))
-        await settle()
+        await settle(router, c)
         XCTAssertEqual(c.selectedTarget, ids[0])
     }
 
@@ -301,7 +307,7 @@ final class MailboxKeyRouterTests: XCTestCase {
         let table = try XCTUnwrap(Self.firstTable(in: list))
         let ids = c.list.rows.map(\.id)
         await c.select(ids[0])
-        await settle()
+        await settle(nil, c)
         let router = MailboxKeyRouter(coordinator: c, window: window)
 
         window.makeFirstResponder(table)
@@ -314,7 +320,7 @@ final class MailboxKeyRouterTests: XCTestCase {
         // Synchronous: the table's own arrow handling moved it before `handle` returned. The coordinator
         // fallback (`selectAdjacent`) is an async Task and could not have, so this pins the table path.
         XCTAssertEqual(table.selectedRow, 1, "j went through the remembered table, not the fallback")
-        await settle()
+        await settle(router, c)
         XCTAssertEqual(c.selectedTarget, ids[1], "j in the email moved the list's selection down one")
     }
 
@@ -329,7 +335,7 @@ final class MailboxKeyRouterTests: XCTestCase {
         c.keyboardPane = .list
         let router = MailboxKeyRouter(coordinator: c, window: window)
         XCTAssertNil(router.handle(key("r", in: window)))
-        await settle()
+        await settle(router, c)
         guard case .reply = c.composeIntent else { return XCTFail("expected a reply, got \(String(describing: c.composeIntent))") }
     }
 

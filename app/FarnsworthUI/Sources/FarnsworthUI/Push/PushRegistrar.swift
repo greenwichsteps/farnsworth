@@ -102,6 +102,8 @@ public actor PushRegistrar {
     private(set) var isRefreshQueued = false
     /// The one wait on the APNs token source, and the runs waiting on it.
     private var tokenTask: Task<Void, Never>?
+    /// For tests: the shared wait on the token source is still open (no answer yet).
+    var isWaitingForToken: Bool { tokenTask != nil }
     private var tokenWaiters: [UUID: CheckedContinuation<String?, Never>] = [:]
     /// Step 1's defaults have been offered to `PushState` by this instance.
     private var migrated = false

@@ -55,8 +55,19 @@ public struct LabelToggle: Equatable, Sendable {
 }
 
 extension MailStore {
+    /// Signs the row (`QueueSigner`): only a signed change is ever applied. Its id is saved in the
+    /// ledger before the row is written; if that save fails this throws and nothing is written.
     public func enqueueMutation(_ m: PendingMutation) async throws {
-        try await dbWriter.write { db in try m.insert(db) }
+        var m = m
+        m.createdAt = QueueSigner.stored(m.createdAt)
+        m.mac = queueSigner.mac(for: m)
+        try queueSigner.registerDurably([(m.id, QueueLedgerRow(accountId: m.accountId, messageId: m.messageId))])
+        do {
+            try await queueWrite { [m] db in try m.insert(db) }
+        } catch {
+            queueSigner.revoke([m.id]); queueSigner.persistSoon()
+            throw error
+        }
     }
     /// The queue, in the order `MutationFlusher` must send it.
     ///
@@ -72,11 +83,16 @@ extension MailStore {
     /// unqualified it hands one account's triage to another account's credentials — an archive on
     /// mailbox B applied to mailbox A, silently. Defaulted, so every existing caller is unchanged
     /// while there is one account.
+    ///
+    /// Only rows Farnsworth signed (`applicableMutations`): this is what `MutationFlusher` applies, so
+    /// a row another program inserted (a `trash`, say) is never sent to Gmail. Such a row is removed
+    /// and the user told (`QueueNotice.changesNotSent`).
     public func pendingMutations(accountId: String = Account.migratedID) async throws -> [PendingMutation] {
-        try await dbWriter.read { db in
+        let rows = try await dbWriter.read { db in
             try PendingMutation.filter(Column("accountId") == accountId)
                 .order(Column("createdAt"), Column("rowid")).fetchAll(db)
         }
+        return try await applicableMutations(rows)
     }
     /// Scoped to an account (GRE-205). This is the set `SyncEngine.ingest` subtracts before writing
     /// authoritative labels.
@@ -93,8 +109,15 @@ extension MailStore {
                                     arguments: [accountId]))
         }
     }
+    /// Leaves the ledger too (`QueueSigner`), so the row cannot be put back and applied again: in
+    /// the same write as the delete (fix round L7), so a delete that fails leaves the change queued.
     public func deleteMutation(id: String) async throws {
-        try await dbWriter.write { db in _ = try PendingMutation.deleteOne(db, key: id) }
+        let signer = queueSigner
+        try await dbWriter.write { db in
+            _ = try PendingMutation.deleteOne(db, key: id)
+            signer.revoke([id])
+        }
+        signer.persistSoon()
     }
     public func bumpAttempts(id: String) async throws {
         try await dbWriter.write { db in
@@ -120,14 +143,14 @@ extension MailStore {
     /// label route inherits it: Report Spam, Move to Spam, and every undo that writes one of them back.
     @discardableResult
     public func applyLabelChange(messageID: String, accountId: String, add: [String], remove askedRemove: [String]) async throws -> MessageLabelDelta {
-        try await dbWriter.write { db in
+        try await queueWrite { db in
             let before = Set(try String.fetchAll(db, sql: "SELECT labelId FROM message_label WHERE messageId = ? AND accountId = ?",
                                                  arguments: [messageID, accountId]))
             let remove = askedRemove + MailStore.displaced(adding: add, from: before)
                 .filter { !askedRemove.contains($0) }
             for l in add { try MailStore.link(l, to: messageID, accountId: accountId, in: db) }
             for l in remove { try MailStore.unlink(l, from: messageID, accountId: accountId, in: db) }
-            try MailStore.enqueue(messageID: messageID, accountId: accountId, add: add, remove: remove, in: db)
+            try MailStore.enqueue(messageID: messageID, accountId: accountId, add: add, remove: remove, signer: self.queueSigner, in: db)
             return MessageLabelDelta(accountId: accountId, messageID: messageID,
                                      added: add.filter { !before.contains($0) },
                                      removed: remove.filter { before.contains($0) })
@@ -198,7 +221,7 @@ extension MailStore {
     /// back the label Gmail took. Use `applyLabelChange` or `trash`, which model it.
     public func toggleLabel(messageID: String, accountId: String, labelID: String) async throws -> Bool {
         assert(labelID != "SPAM" && labelID != "TRASH", "toggleLabel cannot model SPAM/TRASH exclusivity")
-        return try await dbWriter.write { db in
+        return try await queueWrite { db in
             let present = try Bool.fetchOne(db, sql: """
                 SELECT EXISTS(SELECT 1 FROM message_label WHERE messageId = ? AND labelId = ? AND accountId = ?)
                 """, arguments: [messageID, labelID, accountId]) ?? false
@@ -209,7 +232,7 @@ extension MailStore {
                 try MailStore.unlink(labelID, from: messageID, accountId: accountId, in: db)
             }
             try MailStore.enqueue(messageID: messageID, accountId: accountId, add: turnOn ? [labelID] : [],
-                                  remove: turnOn ? [] : [labelID], in: db)
+                                  remove: turnOn ? [] : [labelID], signer: self.queueSigner, in: db)
             return turnOn
         }
     }
@@ -250,7 +273,7 @@ extension MailStore {
                             showingTrash: Bool = false) async throws -> LabelToggle {
         // Not for SPAM or TRASH, for the reason on the message-level form (S2).
         assert(labelID != "SPAM" && labelID != "TRASH", "toggleLabel cannot model SPAM/TRASH exclusivity")
-        return try await dbWriter.write { db in
+        return try await queueWrite { db in
             let all = try String.fetchAll(db, sql: "SELECT id FROM message WHERE threadId = ? AND accountId = ?",
                                           arguments: [threadID, accountId])
             let visible = try Self.visibleMessageIDs(db, threadID: threadID, accountId: accountId, showingTrash: showingTrash)
@@ -270,7 +293,7 @@ extension MailStore {
                     try MailStore.unlink(labelID, from: id, accountId: accountId, in: db)
                 }
                 try MailStore.enqueue(messageID: id, accountId: accountId, add: turnOn ? [labelID] : [],
-                                      remove: turnOn ? [] : [labelID], in: db)
+                                      remove: turnOn ? [] : [labelID], signer: self.queueSigner, in: db)
                 if carrying.contains(id) != turnOn { changed.append(id) }
             }
             return LabelToggle(turnedOn: turnOn, changed: changed)
@@ -321,12 +344,14 @@ extension MailStore {
     /// `accountId`'s own messages in this thread and applies the message-level scoped form to each.
     @discardableResult
     public func applyLabelChange(threadID: String, accountId: String, add: [String], remove: [String]) async throws -> [MessageLabelDelta] {
-        var changed: [MessageLabelDelta] = []
-        for m in try await messages(inThread: threadID, accountId: accountId) {
-            let delta = try await applyLabelChange(messageID: m.id, accountId: accountId, add: add, remove: remove)
-            if !delta.isEmpty { changed.append(delta) }
+        try await queueBatch {
+            var changed: [MessageLabelDelta] = []
+            for m in try await messages(inThread: threadID, accountId: accountId) {
+                let delta = try await applyLabelChange(messageID: m.id, accountId: accountId, add: add, remove: remove)
+                if !delta.isEmpty { changed.append(delta) }
+            }
+            return changed
         }
-        return changed
     }
 
     /// Star a conversation the way Gmail does: ONE label, on the newest message (GRE-434).
@@ -354,7 +379,7 @@ extension MailStore {
     /// supply a star that makes this thread read as already starred, or receive the write.
     @discardableResult
     public func starThread(_ threadID: String, accountId: String, showingTrash: Bool = false) async throws -> String? {
-        try await dbWriter.write { db in
+        try await queueWrite { db in
             let visible = try Self.visibleMessageIDs(db, threadID: threadID, accountId: accountId, showingTrash: showingTrash)
             let starred = Set(try String.fetchAll(db, sql: """
                 SELECT ml.messageId FROM message_label ml
@@ -363,7 +388,7 @@ extension MailStore {
                 """, arguments: [threadID, accountId]))
             guard starred.intersection(visible).isEmpty, let newest = visible.first else { return nil }
             try MailStore.link("STARRED", to: newest, accountId: accountId, in: db)
-            try MailStore.enqueue(messageID: newest, accountId: accountId, add: ["STARRED"], remove: [], in: db)
+            try MailStore.enqueue(messageID: newest, accountId: accountId, add: ["STARRED"], remove: [], signer: self.queueSigner, in: db)
             return newest
         }
     }
@@ -438,7 +463,7 @@ extension MailStore {
     /// `removed` only when it was there, like INBOX, so the undo returns SPAM and nothing else.
     @discardableResult
     public func trash(messageID: String, accountId: String) async throws -> MessageLabelDelta {
-        try await dbWriter.write { db in
+        try await queueWrite { db in
             let before = Set(try String.fetchAll(db, sql: "SELECT labelId FROM message_label WHERE messageId = ? AND accountId = ?",
                                                  arguments: [messageID, accountId]))
             // SPAM comes off through the same rule every label route uses (`displaced`, GRE-527), named
@@ -448,7 +473,7 @@ extension MailStore {
             try MailStore.unlink("INBOX", from: messageID, accountId: accountId, in: db)
             for l in displaced { try MailStore.unlink(l, from: messageID, accountId: accountId, in: db) }
             try MailStore.enqueue(messageID: messageID, accountId: accountId, add: ["TRASH"],
-                                  remove: ["INBOX"] + displaced, operation: "trash", in: db)
+                                  remove: ["INBOX"] + displaced, operation: "trash", signer: self.queueSigner, in: db)
             return MessageLabelDelta(accountId: accountId, messageID: messageID,
                                      added: before.contains("TRASH") ? [] : ["TRASH"],
                                      removed: (before.contains("INBOX") ? ["INBOX"] : []) + displaced)
@@ -494,14 +519,14 @@ extension MailStore {
     /// every write stay inside `accountId`.
     @discardableResult
     public func untrash(messageID: String, accountId: String, restoring labels: [String]) async throws -> Bool {
-        try await dbWriter.write { db in
+        try await queueWrite { db in
             let wasTrashed = try Bool.fetchOne(db, sql: """
                 SELECT EXISTS(SELECT 1 FROM message_label WHERE messageId = ? AND labelId = 'TRASH' AND accountId = ?)
                 """, arguments: [messageID, accountId]) ?? false
             for l in labels { try MailStore.link(l, to: messageID, accountId: accountId, in: db) }
             try MailStore.unlink("TRASH", from: messageID, accountId: accountId, in: db)
             try MailStore.enqueue(messageID: messageID, accountId: accountId, add: labels, remove: ["TRASH"],
-                                  operation: "untrash", in: db)
+                                  operation: "untrash", signer: self.queueSigner, in: db)
             return wasTrashed
         }
     }
@@ -518,13 +543,15 @@ extension MailStore {
     /// message-level scoped form.
     @discardableResult
     public func trash(threadID: String, accountId: String) async throws -> [MessageLabelDelta] {
-        var changed: [MessageLabelDelta] = []
-        for m in try await messages(inThread: threadID, accountId: accountId) {
-            let before = try await labelIDs(forMessage: m.id, accountId: accountId)
-            guard !before.contains("TRASH") else { continue }
-            changed.append(try await trash(messageID: m.id, accountId: accountId))
+        try await queueBatch {
+            var changed: [MessageLabelDelta] = []
+            for m in try await messages(inThread: threadID, accountId: accountId) {
+                let before = try await labelIDs(forMessage: m.id, accountId: accountId)
+                guard !before.contains("TRASH") else { continue }
+                changed.append(try await trash(messageID: m.id, accountId: accountId))
+            }
+            return changed
         }
-        return changed
     }
     /// Restore a conversation from the Trash: only the messages that are ACTUALLY trashed (GRE-481).
     ///
@@ -538,12 +565,14 @@ extension MailStore {
     /// thread's messages and the restore itself all stay inside `accountId`.
     @discardableResult
     public func untrash(threadID: String, accountId: String) async throws -> [String] {
-        let trashed = try await messageIDs(inThread: threadID, accountId: accountId, withLabel: "TRASH")
-        var changed: [String] = []
-        for m in try await messages(inThread: threadID, accountId: accountId) where trashed.contains(m.id) {
-            try await untrash(messageID: m.id, accountId: accountId)
-            changed.append(m.id)
+        try await queueBatch {
+            let trashed = try await messageIDs(inThread: threadID, accountId: accountId, withLabel: "TRASH")
+            var changed: [String] = []
+            for m in try await messages(inThread: threadID, accountId: accountId) where trashed.contains(m.id) {
+                try await untrash(messageID: m.id, accountId: accountId)
+                changed.append(m.id)
+            }
+            return changed
         }
-        return changed
     }
 }

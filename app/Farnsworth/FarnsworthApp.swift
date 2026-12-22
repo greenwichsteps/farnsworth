@@ -24,6 +24,9 @@ struct FarnsworthApp: App {
         // A site-screenshot launch stages its own pause, which the Mac's real Focus would overwrite.
         if ShowcaseLaunch.directory != nil { return }
         #endif
+        // Before anything opens the store or reads the keychain: one copy per store, then the keychain
+        // group move (decision 3, second design). A second copy exits here.
+        LaunchGuard.run()
         Task { @MainActor in FocusFilterBridge.shared.startObserving() }
     }
 
@@ -292,7 +295,8 @@ private struct SettingsSceneContent: View {
                      scripting: ScriptingSettings(
                          consent: ScriptingBridge.shared.consent,
                          toolPath: Self.commandLineTool,
-                         agentInstructions: Bundle.main.url(forResource: "AGENTS", withExtension: "md")))
+                         agentInstructions: Bundle.main.url(forResource: "AGENTS", withExtension: "md"),
+                         queueProtected: QueueKeyLoader.buildCanProtectQueue))
         // Settings > Signatures reads every account's addresses through this. Only the mailbox window
         // had it, so Settings fell back to `NoSendAs` and told every signed-in user to sign in (found
         // in the 2026-11-10 pre-tester review).
@@ -631,7 +635,8 @@ private struct RootContainer: View {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             // One store per process, not per window (GRE-578 review I1): this runs again for a mailbox
             // window reopened from the Dock, and a second store's writes went unseen by Spotlight.
-            let store = try MailStoreRegistry.store(at: dir.appendingPathComponent("mail.sqlite"))
+            let store = try MailStoreRegistry.store(at: dir.appendingPathComponent("mail.sqlite"),
+                                                    queue: QueueKeyLoader.load)
             services.store = store
             // GRE-578. Tracking starts here, BEFORE the launch sync, so whatever that sync changes is
             // recorded for Spotlight too. One indexer per process, on the one store: it spends no network (unlike the
@@ -730,14 +735,14 @@ private struct RootContainer: View {
             // (Task 3 replaces the mailbox's own call sites; Task 4 wires the Settings picker).
             services.labels = LiveLabels(auth: auth, store: store)
             services.filters = LiveFilters(auth: auth)
-            let liveOutbox = LiveOutbox(auth: auth, store: store)
-            outbox = liveOutbox
-            termination.outbox = liveOutbox
-            termination.mutations = LiveFlush(auth: auth, store: store)
             // GRE-188 §5.2: inline image bytes are a cache, so they live under Caches, not beside the store.
             let inlineImages = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
                                                            appropriateFor: nil, create: true)
                 .appendingPathComponent("Farnsworth").appendingPathComponent("InlineImages")
+            let liveOutbox = LiveOutbox(auth: auth, store: store, inlineImageDirectory: inlineImages)
+            outbox = liveOutbox
+            termination.outbox = liveOutbox
+            termination.mutations = LiveFlush(auth: auth, store: store)
             // GRE-465: drop cached image bytes whose mail is gone, BEFORE anything can fetch a body.
             // The sweep reads the table and the directory at two moments, so a fetch writing a file in
             // between would look unreferenced and be deleted out from under itself. Launch is the one
@@ -807,7 +812,10 @@ private struct RootContainer: View {
                 // A sign-in made in this window refreshes push as Settings' handlers do.
                 pushHandoff: .live(state: pushState, accountsChanged: { [weak services] in
                     Task { @MainActor in services?.pushSchedule?.refreshNow() }
-                }))
+                }),
+                // Opened mail ranks higher in Spotlight (GRE-784): the process's one indexer, made when
+                // the store opened above.
+                spotlightUsage: services.spotlight ?? NoSpotlightUsage())
             termination.spotlight.session = model
             FocusFilterBridge.shared.session = model
             // GRE-655: AppleScript and the command line reach the mailbox through this. Seams of their

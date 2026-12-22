@@ -65,7 +65,7 @@ final class StoreChangeGenerationTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gen-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let s = try MailStore.onDisk(at: dir.appendingPathComponent("m.sqlite"))
+        let s = try MailStore.onDisk(at: dir.appendingPathComponent("m.sqlite"), queue: .ephemeral())
         let before = s.changeGeneration
         try await s.setHistoryId("1", accountId: Account.migratedID)
         XCTAssertEqual(s.changeGeneration, before)

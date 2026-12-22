@@ -83,9 +83,7 @@ final class LoopbackWaitTests: XCTestCase {
         await bounded {
             let l = LoopbackListener()
             let t = Task { try await l.waitForCode(expectedState: "s", timeout: .seconds(300)) }
-            try? await Task.sleep(for: .milliseconds(20))
-
-            l.finish(.success("auth-code"))
+            l.finish(.success("auth-code"))   // before or after the wait installs: both must resolve
 
             let code = try? await t.value
             XCTAssertEqual(code, "auth-code")   // did not wait out the 300s sibling
@@ -141,28 +139,55 @@ final class LoopbackWaitTests: XCTestCase {
         XCTAssertTrue(reply?.body.contains(LoopbackPage.expiredHeading) ?? false)
     }
 
+    /// The port is open before `waitForCode` sets the state. A request then with an EMPTY state (which
+    /// would equal the unset one) must be ignored, not kept as the answer for the wait that follows.
+    func testARequestBeforeTheWaitWithAnEmptyStateIsIgnored() async throws {
+        XCTAssertEqual(LoopbackRoute.classify(query: ["state": "", "code": "x"], expectedState: ""), .keepWaiting)
+        let l = LoopbackListener()
+        let port = try await l.start()
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 3
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/?state=&code=planted"))
+        _ = try? await session.data(from: url)
+        let t = Task { try await l.waitForCode(expectedState: "s", timeout: .milliseconds(300)) }
+        do {
+            let code = try await t.value
+            XCTFail("a code planted before the wait was taken: \(code)")
+        } catch { XCTAssertEqual(error as? OAuthError, .timedOut) }
+    }
+
     func testTheLateListenerClosesAfterItsWindow() async throws {
         let l = LoopbackListener()
         l.lateWindow = .milliseconds(100)
         let port = try await l.start()
         _ = try? await l.waitForCode(expectedState: "s", timeout: .milliseconds(20))
-        try? await Task.sleep(for: .milliseconds(600))
 
-        let reply = await get(port)
-        XCTAssertNil(reply, "nothing may listen on the port once the late window ends")
+        let closed = await eventually { await self.get(port) == nil }
+        XCTAssertTrue(closed, "nothing may listen on the port once the late window ends")
     }
 
     func testASuccessfulRedirectStillClosesTheListenerAtOnce() async throws {
         let l = LoopbackListener()
         let port = try await l.start()
         let t = Task { try await l.waitForCode(expectedState: "s", timeout: .seconds(300)) }
-        try? await Task.sleep(for: .milliseconds(20))
+        let waiting = await eventually { l.isWaiting }   // a request before this has no state to match
+        XCTAssertTrue(waiting)
         let first = await get(port)
         XCTAssertTrue(first?.body.contains(LoopbackPage.successHeading) ?? false)
         let code = try? await t.value
         XCTAssertEqual(code, "late-code")
-        try? await Task.sleep(for: .milliseconds(200))
-        let second = await get(port)
-        XCTAssertNil(second, "a finished sign-in leaves nothing listening")
+        let closed = await eventually { await self.get(port) == nil }
+        XCTAssertTrue(closed, "a finished sign-in leaves nothing listening")
+    }
+
+    /// Polls for up to 10 s; returns whether the condition came true. Fast when it does.
+    private func eventually(_ condition: () async -> Bool) async -> Bool {
+        for _ in 0..<1000 {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return false
     }
 }

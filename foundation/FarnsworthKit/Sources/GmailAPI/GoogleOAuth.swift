@@ -568,6 +568,13 @@ final class LoopbackListener: @unchecked Sendable {
     /// take-and-nil under a lock; whoever wins is the only one that resumes.
     private let lock = NSLock()
     private var cancelled = false
+    /// A redirect's result that came before `awaitRedirect` installed its continuation. The installer
+    /// takes it, as it does `cancelled`, instead of parking on a listener that already has its answer.
+    private var early: Result<String, Error>?
+    /// `finish` ran once; a second result (a duplicate request) is dropped.
+    private var finished = false
+    /// For tests: `waitForCode` has started (its state is set), so a request now is checked against it.
+    var isWaiting: Bool { lock.withLock { expectedState != nil } }
     /// The wait gave up (timeout or Cancel) and the port now only answers late arrivals.
     private var expired = false
 
@@ -639,6 +646,12 @@ final class LoopbackListener: @unchecked Sendable {
                     c.resume(throwing: OAuthError.canceled)   // cancelled before we could install
                     return
                 }
+                if let early {
+                    self.early = nil
+                    lock.unlock()
+                    c.resume(with: early)   // the redirect came before we could install
+                    return
+                }
                 continuation = c
                 lock.unlock()
             }
@@ -684,11 +697,15 @@ final class LoopbackListener: @unchecked Sendable {
 
     func finish(_ result: Result<String, Error>) {
         lock.lock()
+        let first = !finished
+        finished = true
         let c = continuation
         continuation = nil
+        // Nobody waiting yet: keep the first result for the installer. A later one is a duplicate.
+        if c == nil, first, !cancelled { early = result }
         lock.unlock()
         listener?.cancel()
-        c?.resume(with: result)   // nil = someone already finished; dropping is correct
+        c?.resume(with: result)
     }
 
     /// Abandon the wait (task cancellation, or the backstop timeout). Safe to call from any thread, at
@@ -804,7 +821,10 @@ enum LoopbackRoute {
         // Only a request carrying THIS sign-in's state is Google's answer. Anything else on the Mac (or a web
         // page guessing the port) could otherwise end the sign-in with a wrong state or a bare `?error=`
         // (security review, 2026-12-08); it is ignored, and the 900 s backstop and Cancel still bound the wait.
-        guard query["state"] == expectedState else { return .keepWaiting }
+        // Before `waitForCode` sets this sign-in's state there is none, and an empty one must match nothing:
+        // the port is open from `start()`, and a request carrying `state=` would otherwise be taken as the
+        // answer (security review, 2026-12-21, on the listener keeping an early result).
+        guard !expectedState.isEmpty, query["state"] == expectedState else { return .keepWaiting }
         if let code = query["code"] { return .success(code: code) }
         // Google redirects to the loopback with `?error=access_denied&state=...` when the user denies or
         // aborts consent. No code will ever arrive, so finish with a failure, otherwise the sign-in

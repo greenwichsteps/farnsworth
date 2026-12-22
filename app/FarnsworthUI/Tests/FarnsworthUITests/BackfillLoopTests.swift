@@ -21,9 +21,10 @@ final class BackfillLoopTests: XCTestCase {
             calls.append(accountId)
             await onPass?(accountId)
             onProgress(5, 10)
-            // Let the progress tick's main-actor hop land before the pass returns and the loop
-            // clears progress; otherwise which arrives first is scheduling, and the test flakes.
-            try? await Task.sleep(for: .milliseconds(20))
+            // Let the progress tick's main-actor hop land before the pass returns and the loop clears
+            // progress. The hop is already queued on the main actor, which runs its jobs in order, so a
+            // turn there after it is enough; a 20 ms sleep here was a guess that a slow runner could lose.
+            await MainActor.run {}
             var queue = results[accountId] ?? []
             let next = queue.isEmpty ? Result<BackfillPassResult, Error>.success(.incomplete(fetched: 0))
                                      : queue.removeFirst()
@@ -50,10 +51,10 @@ final class BackfillLoopTests: XCTestCase {
         return s
     }
 
-    /// Runs the loop until `until` holds (2s deadline), then cancels it.
+    /// Runs the loop until `until` holds (10 s deadline; returns as soon as it holds), then cancels it.
     private func run(_ loop: BackfillLoop, until: @escaping () async -> Bool) async {
         let task = Task { await loop.run() }
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await !until() && Date() < deadline { try? await Task.sleep(for: .milliseconds(1)) }
         task.cancel()
         _ = await task.value
@@ -146,7 +147,7 @@ final class BackfillLoopTests: XCTestCase {
         let sleeps = Sleeps()
         let l = loop(s, b, sleeps)
         let task = Task { await l.run() }
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await b.calls.count < BackfillLoop.stallLimit, Date() < deadline { try? await Task.sleep(for: .milliseconds(1)) }
         // Stalled now: idle sleeps pile up, no new passes.
         while await sleeps.all.count < 6, Date() < deadline { try? await Task.sleep(for: .milliseconds(1)) }
@@ -180,7 +181,7 @@ final class BackfillLoopTests: XCTestCase {
         // alone would race the stamp -- clearing it too early would just be overwritten a moment
         // later by the in-flight pass's own `at: Date()` write.
         var needing = try await s.accountsNeedingBackfill()
-        let firstDeadline = Date().addingTimeInterval(2)
+        let firstDeadline = Date().addingTimeInterval(10)
         while !needing.isEmpty && Date() < firstDeadline {
             try? await Task.sleep(for: .milliseconds(1))
             needing = try await s.accountsNeedingBackfill()
@@ -191,7 +192,7 @@ final class BackfillLoopTests: XCTestCase {
         // Something reopens the backfill while the SAME loop is still running -- a later delta
         // finding more ids, or the `historyTooOld` fallback -- with no app restart involved.
         try await s.setBackfillCompleted(accountId: "second", at: nil)
-        let secondDeadline = Date().addingTimeInterval(2)
+        let secondDeadline = Date().addingTimeInterval(10)
         while await b.calls.count < 2 && Date() < secondDeadline { try? await Task.sleep(for: .milliseconds(1)) }
         task.cancel()
         _ = await task.value
@@ -237,10 +238,10 @@ final class BackfillLoopTests: XCTestCase {
                   onUpdating: @escaping @Sendable (Bool) -> Void) async throws -> BackfillPassResult {
             onUpdating(true)
             onProgress(3, 6)
-            try? await Task.sleep(for: .milliseconds(20))
+            await MainActor.run {}   // the tick's hop is queued ahead of this turn (see Script)
             onUpdating(false)
             onProgress(6, 6)
-            try? await Task.sleep(for: .milliseconds(20))
+            await MainActor.run {}
             try? await store.setBackfillCompleted(accountId: accountId, at: Date())
             return .complete
         }

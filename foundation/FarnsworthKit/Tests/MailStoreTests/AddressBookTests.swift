@@ -105,7 +105,7 @@ final class AddressBookTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("farnsworth-book-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let s = try MailStore.onDisk(at: dir.appendingPathComponent("mail.sqlite"))
+        let s = try MailStore.onDisk(at: dir.appendingPathComponent("mail.sqlite"), queue: .ephemeral())
         try await s.upsertAccount(Account(id: b, email: "me@second.com", sortIndex: 1))
         for account in [a, b] {
             try await s.upsertLabels(["INBOX", "SENT"].map { Label(id: $0, name: $0, type: "system", accountId: account) })
@@ -142,7 +142,7 @@ final class AddressBookTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("farnsworth-book-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let s = try MailStore.onDisk(at: dir.appendingPathComponent("mail.sqlite"))
+        let s = try MailStore.onDisk(at: dir.appendingPathComponent("mail.sqlite"), queue: .ephemeral())
         try await s.upsertAccount(Account(id: b, email: "me@second.com", sortIndex: 1))
         for (account, count, base) in [(a, 60_000, 1_000_000.0), (b, 400, 0.0)] {
             try await s.upsertLabels([Label(id: "INBOX", name: "INBOX", type: "system", accountId: account)])
@@ -164,7 +164,9 @@ final class AddressBookTests: XCTestCase {
         let own = try await time(20_000)
         print("small account beside 60,000: date walk \(walk.ms) ms, own rows \(own.ms) ms")
         XCTAssertEqual(walk.count, own.count)
-        XCTAssertLessThanOrEqual(own.ms, max(walk.ms, 5), "the small-account plan is slower than the walk it replaces")
+        // Two wall-clock readings: one stall on a CI runner during `own` would fail a strict comparison.
+        // The plan tests below pin which index drives; this only catches a plan that is clearly slower.
+        XCTAssertLessThanOrEqual(own.ms, walk.ms * 2 + 50, "the small-account plan is slower than the walk it replaces")
     }
 
     // MARK: plans (schema facts, so an empty store)

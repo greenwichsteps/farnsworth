@@ -5,7 +5,9 @@ import MailStore
 import Compose
 
 let dbURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".farnsworth-sync-live.sqlite")
-let store = try MailStore.onDisk(at: dbURL)
+// A key and ledger for each run: this harness has no keychain group, and keys outside it are what
+// the queue's protection refuses to trust. A row a run leaves queued is dropped by the next run.
+let store = try MailStore.onDisk(at: dbURL, queue: .ephemeral())
 let api = LiveGmailAPI(tokenProvider: GoogleOAuth())
 let engine = SyncEngine(api: api, store: store)
 

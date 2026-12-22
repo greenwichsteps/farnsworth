@@ -263,7 +263,7 @@ final class ListPagingTests: XCTestCase {
         }
         let loadMore = Task { await c.loadMore() }
         // Bounded: wait for the load-more to be parked inside its fetch.
-        for _ in 0..<200 where !held { await Task.yield(); try await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<2000 where !held { await Task.yield(); try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertTrue(held, "the load-more never reached its fetch, so this proves nothing")
         await c.select(item: inbox)
         open.yield()
@@ -326,7 +326,7 @@ final class ListPagingTests: XCTestCase {
         XCTAssertEqual(table.numberOfRows, MailListModel.pageSize)
         table.scrollRowToVisible(table.numberOfRows - 1)
         host.layoutSubtreeIfNeeded()
-        for _ in 0..<100 where c.list.rows.count < 600 { try await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<500 where c.list.rows.count < 600 { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(c.list.limit, 600)
         XCTAssertEqual(c.list.rows.count, 600)
         window.close()
@@ -364,14 +364,15 @@ final class ListPagingTests: XCTestCase {
         return window
     }
 
-    /// Bounded: until the limit has held still, with nothing loading, for half a second (or 20 s).
+    /// Bounded: until the limit has held still, with nothing loading, for a second (or 20 s). Half a
+    /// second could end it in a pause between pages on a slow runner.
     private func settle(_ c: MailboxCoordinator) async throws {
         var last = -1, still = 0
         for _ in 0..<400 {
             try await Task.sleep(for: .milliseconds(50))
             if c.list.limit == last && !c.list.isLoadingMore { still += 1 } else { still = 0 }
             last = c.list.limit
-            if still >= 10 { return }
+            if still >= 20 { return }
         }
     }
 
@@ -513,7 +514,7 @@ final class ListPagingTests: XCTestCase {
         XCTAssertEqual(c.list.autoPagesLeft, MailListModel.maxAutoPages - 2, "rows landing refilled the budget")
         let table = try XCTUnwrap(Self.firstTableView(in: try XCTUnwrap(window.contentView)))
         table.scrollRowToVisible(100)
-        for _ in 0..<100 where c.list.autoPagesLeft != MailListModel.maxAutoPages {
+        for _ in 0..<500 where c.list.autoPagesLeft != MailListModel.maxAutoPages {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertEqual(c.list.autoPagesLeft, MailListModel.maxAutoPages, "a scroll must refill it")

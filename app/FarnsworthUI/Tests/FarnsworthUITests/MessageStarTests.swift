@@ -28,7 +28,7 @@ final class MessageStarTests: XCTestCase {
 
     /// Poll until the flush is parked, bounded — an unbounded wait hangs the suite instead of failing.
     private func awaitFlushStart(_ flush: GatedFlush) async throws {
-        for _ in 0..<200 {
+        for _ in 0..<2000 {
             if await flush.hasStarted() { return }
             try await Task.sleep(for: .milliseconds(5))
         }

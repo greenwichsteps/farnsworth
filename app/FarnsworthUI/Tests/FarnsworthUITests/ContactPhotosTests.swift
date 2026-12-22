@@ -113,7 +113,7 @@ final class ContactPhotosTests: XCTestCase {
         let gate = GatedFetcher(data: png(.red))
         let h = holder(s, dir: tempDir(), fetcher: gate)
         let reload = Task { await h.reload() }
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while h.publishCount == 0 && Date() < deadline { try? await Task.sleep(for: .milliseconds(1)) }
         await reload.value   // returns with the fetcher still closed: it never fetched
         XCTAssertEqual(h.names["ann@x.com"], "Ann Lee")

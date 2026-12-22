@@ -562,6 +562,19 @@ public final class SyncEngine: Sendable {
         }
     }
 
+    /// Gmail's answer for ONE message, ingested only when Gmail returned it (Open Draft, second
+    /// security review): `.returned` after the store has Gmail's copy, `.gone` when Gmail says it was
+    /// deleted, `.missing` when Gmail's answer left it out. Nothing is taken from the local tables.
+    public enum SingleIngest: Sendable, Equatable { case returned, gone, missing }
+    public func ingestExactly(id: String) async throws -> SingleIngest {
+        let batch = try await api.messagesMetadata(ids: [id])
+        if batch.goneIDs.contains(id) { return .gone }
+        let metas = batch.messages.filter { $0.id == id }
+        guard !metas.isEmpty, !batch.missingIDs.contains(id) else { return .missing }
+        try await ingest(metas)
+        return .returned
+    }
+
     /// Pull whole any thread these messages introduced, so a search never leaves a partial one
     /// (GRE-433).
     ///

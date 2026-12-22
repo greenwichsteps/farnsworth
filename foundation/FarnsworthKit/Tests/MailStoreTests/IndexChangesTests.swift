@@ -168,7 +168,7 @@ final class IndexChangesTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fw-index-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let s = try MailStore.onDisk(at: dir.appendingPathComponent("mail.sqlite"))
+        let s = try MailStore.onDisk(at: dir.appendingPathComponent("mail.sqlite"), queue: .ephemeral())
         try await s.upsertThreads([Thread(id: "t1")])
         try await s.startTrackingIndexChanges()
         try await s.upsertMessages([Message(id: "m1", threadId: "t1", internalDate: Date())])

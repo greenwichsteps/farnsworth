@@ -250,7 +250,7 @@ final class SignInWelcomeTests: XCTestCase {
     }
 
     private func waitFor(_ predicate: () -> Bool) async {
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while !predicate() && Date() < deadline { try? await Task.sleep(for: .milliseconds(1)) }
     }
 
@@ -259,7 +259,7 @@ final class SignInWelcomeTests: XCTestCase {
         actor Done { var isSet = false; func set() { isSet = true } }
         let done = Done()
         Task { await task.value; await done.set() }
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while Date() < deadline {
             if await done.isSet { return true }
             try? await Task.sleep(for: .milliseconds(1))

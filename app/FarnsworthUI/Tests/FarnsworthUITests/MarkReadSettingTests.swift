@@ -54,7 +54,7 @@ final class MarkReadSettingTests: XCTestCase {
 
     func testAfterADelayItIsReadOnlyOnceTheTimeIsUp() async throws {
         let s = try await store()
-        let c = await coordinator(s, .afterTwoSeconds, delay: .milliseconds(300))
+        let c = await coordinator(s, .afterTwoSeconds, delay: .seconds(1))   // far from the 50 ms check: a slow runner cannot overtake it
         await c.select(.thread("t1"))
         // Partway through, long enough for a mark that did not wait to have landed.
         try await Task.sleep(for: .milliseconds(50))
@@ -214,7 +214,7 @@ final class MarkReadSettingTests: XCTestCase {
 
     func testOneSecondWaitsLikeTwoDoes() async throws {
         let s = try await store()
-        let c = await coordinator(s, .afterOneSecond, delay: .milliseconds(300))
+        let c = await coordinator(s, .afterOneSecond, delay: .seconds(1))   // far from the 50 ms check: a slow runner cannot overtake it
         await c.select(.thread("t1"))
         try await Task.sleep(for: .milliseconds(50))
         let partway = try await unread(s, "t1")

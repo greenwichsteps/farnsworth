@@ -61,11 +61,11 @@ final class PushSoundTests: XCTestCase {
         XCTAssertEqual(store.get("push_sound"), "Glass", "the sound chosen before this build never reached the extension")
 
         defaults.set(NewMailSound.none, forKey: NewMailSound.storageKey)
-        for _ in 0..<200 where store.get("push_sound") != "none" { try await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<2000 where store.get("push_sound") != "none" { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(store.get("push_sound"), "none")
 
         defaults.removeObject(forKey: NewMailSound.storageKey)
-        for _ in 0..<200 where store.get("push_sound") != "default" { try await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<2000 where store.get("push_sound") != "default" { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(store.get("push_sound"), "default")
     }
 }

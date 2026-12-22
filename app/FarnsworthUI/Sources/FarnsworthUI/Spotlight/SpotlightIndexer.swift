@@ -116,15 +116,20 @@ public actor SpotlightIndexer {
     private let isEnabled: @Sendable () -> Bool
     private let batchSize: Int
     private let sleep: @Sendable (Duration) async -> Void
+    private let now: @Sendable () -> Date
+    /// Bumped each time the off path runs, so an open that was waiting while it ran knows its write is late
+    /// (GRE-784, security review of 861c2d54): an actor's methods interleave at every `await`.
+    private var offGeneration = 0
     /// Whether THIS process has created the store's change-log triggers.
     private var tracking = false
 
     public init(store: MailStore, index: any SpotlightIndexing, defaults: SpotlightStateStorage = .standard,
                 isEnabled: @escaping @Sendable () -> Bool = { SpotlightSetting.isEnabled() },
                 batchSize: Int = 500,
-                sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
+                sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+                now: @escaping @Sendable () -> Date = Date.init) {
         self.store = store; self.index = index; self.defaults = defaults; self.isEnabled = isEnabled
-        self.batchSize = batchSize; self.sleep = sleep
+        self.batchSize = batchSize; self.sleep = sleep; self.now = now
     }
 
     /// Start recording changes now, if the switch is on. Called right after the store opens and
@@ -233,6 +238,7 @@ public actor SpotlightIndexer {
     /// The switch is off: stop recording, empty Spotlight if it may hold anything, and forget the
     /// backfill so turning it on again starts over.
     private func turnedOff(_ state: SpotlightIndexState) async -> StepOutcome {
+        offGeneration += 1
         if tracking {
             // Only once it really stopped (review M4): a failed stop keeps `tracking` so the next round
             // tries again, rather than leaving triggers recording into a table nothing drains.
@@ -252,6 +258,8 @@ public actor SpotlightIndexer {
             Self.log.info("Spotlight index removed (switch off)")
         }
         if state != SpotlightIndexState() { SpotlightIndexState().save(defaults) }
+        // Which mail was opened goes with the items it ranked (GRE-784).
+        SpotlightUsage.forget(defaults)
         return .idle
     }
 
@@ -296,6 +304,47 @@ public actor SpotlightIndexer {
             state.accounts.formUnion(accounts)
             state.save(defaults)
         }
-        try await index.index(items)
+        let usage = SpotlightUsage.load(defaults)
+        try await index.index(items.map { $0.usedAt(usage.lastUsed($0.identifier)) })
+    }
+}
+
+extension SpotlightIndexer: SpotlightUsageRecording {
+    /// `target` was opened (GRE-784): each of its messages Spotlight holds is written again marked as used
+    /// now, and remembered so later rewrites keep the mark. A conversation marks every message of it that
+    /// Spotlight holds, since a search can find any of them. Off, nothing is written or remembered. A
+    /// failure is logged and dropped: ranking is not worth a retry loop, and the next open tries again.
+    public func opened(_ target: MailTarget) async {
+        guard isEnabled() else { return }
+        let generation = offGeneration
+        let account = target.accountId
+        do {
+            let refs: [MessageRef]
+            switch target {
+            case .message(_, let id):
+                refs = [MessageRef(accountId: account, id: id)]
+            case .thread(_, let id):
+                refs = try await store.messages(inThread: id, accountId: account)
+                    .map { MessageRef(accountId: account, id: $0.id) }
+            }
+            let items = try await store.messageSummaries(refs: refs, accounts: [account])
+                .filter(SpotlightPolicy.isIndexable).map(SpotlightItem.init)
+            // The switch may have gone off while the store was read.
+            guard !items.isEmpty, isEnabled(), generation == offGeneration else { return }
+            var usage = SpotlightUsage.load(defaults)
+            let at = now()
+            for item in items { usage.record(item.identifier, at: at) }
+            usage.save(defaults)
+            var state = SpotlightIndexState.load(defaults)
+            try await write(items, state: &state)
+            // Or while Spotlight took the write, after the off path had deleted everything: that path
+            // does not run again until the switch changes, so this write would stay. Undo it here.
+            if !isEnabled() || generation != offGeneration {
+                try await index.delete(identifiers: items.map(\.identifier))
+                SpotlightUsage.forget(defaults)
+            }
+        } catch {
+            Self.log.error("Spotlight use not recorded: \(String(describing: error), privacy: .private)")
+        }
     }
 }

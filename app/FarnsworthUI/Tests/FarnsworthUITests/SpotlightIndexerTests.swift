@@ -10,13 +10,18 @@ actor FakeSpotlightIndex: SpotlightIndexing {
     private(set) var deletedDomains: [String] = []
     private(set) var indexCalls = 0
     var failing = false
+    /// Run inside the next `index` call before it stores anything, so a test can act while that write is
+    /// in flight (another actor's call is suspended there, as Spotlight's real write is).
+    private var hold: (@Sendable () async -> Void)?
 
     struct Refused: Error {}
 
     func setFailing(_ on: Bool) { failing = on }
+    func holdNextWrite(_ body: @escaping @Sendable () async -> Void) { hold = body }
 
     func index(_ items: [SpotlightItem]) async throws {
         if failing { throw Refused() }
+        if let body = hold { hold = nil; await body() }
         indexCalls += 1
         for item in items { self.items[item.identifier] = item }
     }
@@ -81,11 +86,11 @@ final class SpotlightIndexerTests: XCTestCase {
     }
 
     private func indexer(_ store: MailStore, _ index: FakeSpotlightIndex, enabled: Bool = true,
-                         batchSize: Int = 500) -> SpotlightIndexer {
+                         batchSize: Int = 500, now: Date = Date(timeIntervalSince1970: 1_000_000)) -> SpotlightIndexer {
         let flag = SpotlightSwitch(enabled)
         flags.append(flag)
         return SpotlightIndexer(store: store, index: index, defaults: SpotlightStateStorage(defaults), isEnabled: { flag.value },
-                                batchSize: batchSize)
+                                batchSize: batchSize, now: { now })
     }
 
     private var flags: [SpotlightSwitch] = []
@@ -334,6 +339,144 @@ final class SpotlightIndexerTests: XCTestCase {
         XCTAssertFalse(got.contains(ref("b", "inbox")))
         let trashed = await x.resultOpened(ref("a", "trash"))
         XCTAssertFalse(trashed)
+    }
+
+    // MARK: - Opened mail ranks higher (GRE-784)
+
+    private func lastUsed(_ index: FakeSpotlightIndex, _ account: String, _ id: String) async -> Date? {
+        await index.items[SpotlightIdentity.identifier(for: ref(account, id))]?.lastUsed
+    }
+
+    /// Spotlight ranks an app's results partly by when each was last used; opening a message says so.
+    func testOpeningAMessageTellsSpotlightWhenItWasUsed() async throws {
+        let s = try await store(), index = FakeSpotlightIndex()
+        let t = Date(timeIntervalSince1970: 2_000_000)
+        let x = indexer(s, index, now: t)
+        await settle(x)
+        let before = await lastUsed(index, "a", "inbox")
+        XCTAssertNil(before, "nothing has been opened yet")
+        await x.opened(.message(account: "a", id: "inbox"))
+        let after = await lastUsed(index, "a", "inbox")
+        XCTAssertEqual(after, t)
+        let other = await lastUsed(index, "b", "inbox")
+        XCTAssertNil(other, "the same id in another account was not opened")
+    }
+
+    /// A conversation is opened as a whole, so each of its messages Spotlight holds is marked; the ones
+    /// it leaves out (Trash, Spam, drafts) are never written for it.
+    func testOpeningAConversationMarksEachOfItsMessagesSpotlightHolds() async throws {
+        let s = try await store(), index = FakeSpotlightIndex()
+        let t = Date(timeIntervalSince1970: 2_000_000)
+        let x = indexer(s, index, now: t)
+        await settle(x)
+        await x.opened(.thread(account: "a", id: "t"))
+        let marked = await lastUsed(index, "a", "inbox")
+        XCTAssertEqual(marked, t)
+        let got = await index.refs
+        XCTAssertEqual(got, [ref("a", "inbox"), ref("b", "inbox")], "Trash, Spam and the draft stay out")
+        let other = await lastUsed(index, "b", "inbox")
+        XCTAssertNil(other)
+    }
+
+    /// Opening marks mail read, and that change rewrites the item in full; the use must survive it, as it
+    /// must survive a relaunch's rewrite.
+    func testTheUseSurvivesTheRewriteThatFollowsOpening() async throws {
+        let s = try await store(), index = FakeSpotlightIndex()
+        let t = Date(timeIntervalSince1970: 2_000_000)
+        let x = indexer(s, index, now: t)
+        await settle(x)
+        await x.opened(.message(account: "a", id: "inbox"))
+        try await s.upsertMessageLabels([MessageLabel(messageId: "inbox", labelId: "UNREAD", accountId: "a")])
+        var m = try await s.message(id: "inbox", accountId: "a")!
+        m.subject = "renamed"
+        try await s.upsertMessages([m])
+        await settle(x)
+        let item = await index.items[SpotlightIdentity.identifier(for: ref("a", "inbox"))]
+        XCTAssertEqual(item?.title, "renamed", "the rewrite happened")
+        XCTAssertEqual(item?.lastUsed, t)
+        // A later launch's backfill (a format rewrite) keeps it too.
+        var state = SpotlightIndexState.load(SpotlightStateStorage(defaults))
+        state.backfillDone = false; state.cursor = nil
+        state.save(SpotlightStateStorage(defaults))
+        let fresh = FakeSpotlightIndex()
+        await settle(indexer(s, fresh))
+        let kept = await lastUsed(fresh, "a", "inbox")
+        XCTAssertEqual(kept, t)
+    }
+
+    /// With "Show mail in Spotlight" off, opening writes nothing and remembers nothing.
+    func testOpeningWithTheSwitchOffWritesAndRemembersNothing() async throws {
+        let s = try await store(), index = FakeSpotlightIndex()
+        let flag = SpotlightSwitch(false)
+        let x = SpotlightIndexer(store: s, index: index, defaults: SpotlightStateStorage(defaults),
+                                 isEnabled: { flag.value }, now: { Date(timeIntervalSince1970: 2_000_000) })
+        await settle(x)
+        await x.opened(.message(account: "a", id: "inbox"))
+        let calls = await index.indexCalls
+        XCTAssertEqual(calls, 0)
+        flag.value = true
+        await settle(x)
+        let used = await lastUsed(index, "a", "inbox")
+        XCTAssertNil(used, "an open while off is not replayed later")
+    }
+
+    /// Turning the switch off forgets which mail was opened, with the items it deletes.
+    func testTurningTheSwitchOffForgetsWhatWasOpened() async throws {
+        let s = try await store(), index = FakeSpotlightIndex()
+        let flag = SpotlightSwitch(true)
+        let x = SpotlightIndexer(store: s, index: index, defaults: SpotlightStateStorage(defaults),
+                                 isEnabled: { flag.value }, now: { Date(timeIntervalSince1970: 2_000_000) })
+        await settle(x)
+        await x.opened(.message(account: "a", id: "inbox"))
+        flag.value = false
+        await settle(x)
+        flag.value = true
+        await settle(x)
+        let used = await lastUsed(index, "a", "inbox")
+        XCTAssertNil(used)
+    }
+
+    /// The switch going off while an open is being written (the indexer is an actor, and its off path
+    /// runs while `opened` waits on Spotlight): the late write must not leave mail in Spotlight, nor the
+    /// record of what was opened, with the switch off (security review of 861c2d54).
+    func testTurningOffWhileAnOpenIsBeingWrittenLeavesNothingBehind() async throws {
+        let s = try await store(), index = FakeSpotlightIndex()
+        let flag = SpotlightSwitch(true)
+        let x = SpotlightIndexer(store: s, index: index, defaults: SpotlightStateStorage(defaults),
+                                 isEnabled: { flag.value }, now: { Date(timeIntervalSince1970: 2_000_000) })
+        await settle(x)
+        let (entered, enteredGo) = AsyncStream<Void>.makeStream()
+        let (release, releaseGo) = AsyncStream<Void>.makeStream()
+        await index.holdNextWrite {
+            enteredGo.yield()
+            for await _ in release { break }
+        }
+        let opening = Task { await x.opened(.message(account: "a", id: "inbox")) }
+        for await _ in entered { break }
+        flag.value = false
+        await settle(x)   // the off path runs while the open's write is in flight
+        releaseGo.yield()
+        await opening.value
+        let got = await index.refs
+        XCTAssertEqual(got, [], "nothing may stay in Spotlight with the switch off")
+        let usage = SpotlightUsage.load(SpotlightStateStorage(defaults))
+        XCTAssertEqual(usage.count, 0, "nor the record of what was opened")
+    }
+
+    /// The record is capped: only the most recently opened messages are kept.
+    func testTheUsageRecordKeepsOnlyTheNewest() {
+        var usage = SpotlightUsage()
+        for n in 0...SpotlightUsage.limit {
+            usage.record("id\(n)", at: Date(timeIntervalSince1970: Double(n)))
+        }
+        XCTAssertEqual(usage.count, SpotlightUsage.limit)
+        XCTAssertNil(usage.lastUsed("id0"), "the oldest went")
+        XCTAssertEqual(usage.lastUsed("id\(SpotlightUsage.limit)"), Date(timeIntervalSince1970: Double(SpotlightUsage.limit)))
+        // Opening again moves a message to the newest, so it is not the next to go.
+        usage.record("id1", at: Date(timeIntervalSince1970: 99_999))
+        usage.record("new", at: Date(timeIntervalSince1970: 100_000))
+        XCTAssertNotNil(usage.lastUsed("id1"))
+        XCTAssertNil(usage.lastUsed("id2"))
     }
 }
 

@@ -112,7 +112,9 @@ final class PushRefreshScheduleTests: XCTestCase {
     /// starts, so registration reads the renewed entitlement, not yesterday's one that just ran out.
     func testTheDailyTickAwaitsTheSubscriptionRefreshBeforeThePushRefresh() async throws {
         let events = Events()
-        let s = PushRefreshSchedule(defaults: defaults, settle: .milliseconds(30), period: .milliseconds(80)) {
+        // The first push (a detached task at start) must land before the first period: 1 s leaves a slow
+        // runner room, where 80 ms did not.
+        let s = PushRefreshSchedule(defaults: defaults, settle: .milliseconds(30), period: .seconds(1)) {
             events.add("push")
         }
         s.onPeriod = {
@@ -121,7 +123,7 @@ final class PushRefreshScheduleTests: XCTestCase {
             events.add("sub-end")
         }
         s.start()
-        let end = ContinuousClock.now + .seconds(3)
+        let end = ContinuousClock.now + .seconds(10)
         while events.value.filter({ $0 == "push" }).count < 2, ContinuousClock.now < end {
             try await Task.sleep(for: .milliseconds(10))
         }

@@ -704,7 +704,7 @@ public final class AccountsSettingsModel {
         let unsent: Unsent?
         do {
             unsent = Unsent(changes: try await store.pendingMutations(accountId: id).count,
-                            messages: try await store.outboxEntries(accountId: id).count)
+                            messages: try await store.outboxListing(accountId: id).count)
         } catch {
             unsent = nil
         }

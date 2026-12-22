@@ -695,8 +695,12 @@ public final class MailboxCoordinator {
                 openURL: @escaping @MainActor (URL) -> Bool = { _ in false },
                 // GRE-284 step 3: the notification extension's side. Defaulted to handing nothing over,
                 // so no test or preview touches the keychain; `SessionModel` passes the live one.
-                pushHandoff: PushHandoff = .none) {
+                pushHandoff: PushHandoff = .none,
+                // GRE-784: opened mail ranks higher in Spotlight. Defaulted to recording nothing, so no
+                // test writes the real index; `SessionModel` passes the app's indexer.
+                spotlightUsage: any SpotlightUsageRecording = NoSpotlightUsage()) {
         self.pushHandoff = pushHandoff
+        self.spotlightUsage = spotlightUsage
         self.search = search
         self.notifications = notifications
         self.labels = labels
@@ -1385,6 +1389,11 @@ public final class MailboxCoordinator {
     /// Async content load for an opened conversation or message: fetch bodies missing locally (GRE-377),
     /// render the reading pane, then mark-read-on-open (GRE-274). Split from the synchronous selection
     /// above so the row colour flips immediately; call only after `selectFromList` has selected the target.
+    /// Where an opened target is reported to Spotlight (GRE-784).
+    private let spotlightUsage: any SpotlightUsageRecording
+    /// The last such report, so a test can wait for it; the reading pane never waits on Spotlight.
+    private(set) var lastSpotlightUsage: Task<Void, Never>?
+
     public func loadOpened(_ target: MailTarget) async {
         // Whatever was waiting to mark the PREVIOUS message read is moot: it was left before its time.
         pendingMarkRead?.cancel()
@@ -1393,6 +1402,9 @@ public final class MailboxCoordinator {
         heldMarkReadTarget = nil
         prefetchNeighbours(of: target)
         guard await openInPane(target) else { return }
+        // GRE-784: Spotlight ranks by use. Off the main path: the pane never waits on Spotlight.
+        let usage = spotlightUsage
+        lastSpotlightUsage = Task.detached(priority: .utility) { await usage.opened(target) }
         if readingPaneCovered {
             heldMarkReadTarget = target
             return
@@ -1693,6 +1705,7 @@ public final class MailboxCoordinator {
         showStatus(RevertedChangeStatus.message(for: queued.reverted,
                                                 labelName: { id, account in self.labelName(id, account: account) }),
                    duration: revertStatusDuration)
+        showQueueNotices()
         // Before the delta: a label adopted here is one the ingest below can then attach without
         // falling back to `adoptUnknownLabels`, and a label deleted here takes its stale rows with it
         // before the list reloads.
@@ -3024,16 +3037,23 @@ public final class MailboxCoordinator {
     /// archive is a separate triage action, already applied and already flushing, and it has its own
     /// ⌘Z. Reversing it from here would mean one button undoing two things, which is worse than two
     /// buttons undoing one each.
+    public static let undoRefusedAnotherCopy = "Not undone. Another copy of Farnsworth is open and may still send it. Quit both, then open one."
+    public static let undoRefused = "Couldn't undo the send. It's still in the Outbox and may still go out."
+
     public func undoSend(_ entryID: String) async {
         heldSends.first { $0.entryID == entryID }?.task.cancel()
         releaseHeldSend(entryID)
-        let undone = await outbox.undo(id: entryID)
+        let outcome = await outbox.undoOutcome(id: entryID)
         await outboxList.load(accounts: scopedAccounts)
-        if undone {
+        switch outcome {
+        case .done:
             showStatus("Send undone. The message is in Drafts.", duration: .seconds(4))
             await syncNow(reconcilingLabels: false)   // bring the kept draft down into Drafts
-        } else {
+        case .tooLate:
             showStatus("Too late to undo. The message was sent.", duration: .seconds(4))
+        case .refused(let anotherCopy):
+            // Still queued, not sent: saying "too late" here would be false (final review I2).
+            showStatus(anotherCopy ? Self.undoRefusedAnotherCopy : Self.undoRefused, duration: .seconds(8))
         }
     }
 
@@ -4197,6 +4217,24 @@ public final class MailboxCoordinator {
         line != storeFailureLine(anyLanded: true) && line != storeFailureLine(anyLanded: false)
     }
 
+    /// The status line for something the queue's check found (fix round 2026-12-20: fail visible).
+    /// Each notice is taken once from the store, so a line shows once per occurrence, not per tick.
+    static func queueNoticeLine(_ notice: QueueNotice) -> String {
+        switch notice {
+        case .changesNotSent(1): "1 change made earlier was not sent to Gmail."
+        case .changesNotSent(let n): "\(n) changes made earlier were not sent to Gmail."
+        case .protectionUnreadable: "Farnsworth couldn't read the keychain items that protect its queue, so earlier sends and changes wait. Check the Outbox for mail that needs your OK."
+        case .anotherCopyOpen: "Another copy of Farnsworth is open, so this one stopped sending and changing mail. Quit both, then open Farnsworth again."
+        }
+    }
+
+    /// Shows whatever the queue's check found since the last call, after a flush.
+    private func showQueueNotices() {
+        for notice in store.takeQueueNotices() {
+            showStatus(Self.queueNoticeLine(notice), duration: revertStatusDuration)
+        }
+    }
+
     static func storeFailureLine(anyLanded: Bool) -> String {
         anyLanded ? "Couldn't save all of that. Press ⌘Z to undo the rest." : "Couldn't save that change."
     }
@@ -4410,7 +4448,8 @@ public final class MailboxCoordinator {
         // AS THEY STAND, before the change reorders or removes anything (founder, 2026-09-29).
         let successor = clearReadingIfSelected && targets.contains(where: selectedTargets.contains)
             ? Self.successor(removing: Set(targets), in: list.rows.map(\.id), toward: nextSelection) : nil
-        let status = try? await op()
+        // One ledger save for the whole action, not one per message (fix round M3).
+        let status = try? await store.queueBatch { try await op() }
         // Every star path converges here, at both levels. The thread star never touched the reading
         // pane, so an open conversation kept showing hollow stars after one — and the next click there
         // found the label already present and silently removed it (GRE-427 review C1).
@@ -4463,6 +4502,7 @@ public final class MailboxCoordinator {
         showStatus(RevertedChangeStatus.message(for: reverted,
                                                 labelName: { id, account in self.labelName(id, account: account) }),
                    duration: revertStatusDuration)
+        showQueueNotices()
         pruneSelectionToVisibleRows()
         return !reverted.isEmpty
     }

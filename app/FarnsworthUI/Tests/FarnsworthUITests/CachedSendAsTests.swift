@@ -23,7 +23,16 @@ final class CachedSendAsTests: XCTestCase {
     private let a = [SendAsIdentity(email: "a@x.com", signatureHTML: "<p>A</p>", isPrimary: true)]
     private let a2 = [SendAsIdentity(email: "a@x.com", signatureHTML: "<p>A2</p>", isPrimary: true)]
 
-    private func settle() async { for _ in 0..<50 { await Task.yield() }; try? await Task.sleep(for: .milliseconds(20)) }
+    /// Waits (up to 10 s) until Gmail has been asked `calls` times and no read of the account is on the
+    /// wire: the refresh behind a read has started and landed. Yields and a 20 ms sleep were a guess.
+    private func settle(_ base: Counting, _ cached: CachedSendAs, calls: Int) async {
+        for _ in 0..<1000 {
+            let asked = await base.calls.count, reading = await cached.isReading("acct")
+            if asked >= calls, !reading { return }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("the refresh never landed")
+    }
 
     func testTheSecondReadIsAnsweredFromMemoryAndRefreshedBehind() async throws {
         let base = Counting(); await base.set("acct", a)
@@ -32,7 +41,7 @@ final class CachedSendAsTests: XCTestCase {
         let first = try await cached.addresses(accountId: "acct")
         await base.set("acct", a2)          // the signature changed in Gmail
         let second = try await cached.addresses(accountId: "acct")
-        await settle()
+        await settle(base, cached, calls: 2)
         let third = try await cached.addresses(accountId: "acct")
 
         XCTAssertEqual(first, a)
@@ -58,7 +67,7 @@ final class CachedSendAsTests: XCTestCase {
         await base.setFails(true)
 
         _ = try await cached.addresses(accountId: "acct")   // kicks a refresh that fails
-        await settle()
+        await settle(base, cached, calls: 2)
         let after = try await cached.addresses(accountId: "acct")
 
         XCTAssertEqual(after, a)
@@ -106,7 +115,7 @@ final class CachedSendAsTests: XCTestCase {
         let base = Counting(); await base.set("acct", a)
         let cached = CachedSendAs(base)
         _ = try await cached.addresses(accountId: "acct")
-        await settle()
+        await settle(base, cached, calls: 1)
         await base.set("acct", a2)
 
         let fresh = try await cached.freshAddresses(accountId: "acct")

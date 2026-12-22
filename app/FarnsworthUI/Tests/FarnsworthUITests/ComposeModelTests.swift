@@ -169,6 +169,11 @@ final class ComposeModelTests: XCTestCase {
         var undone: String?
         var undoSucceeds = true
         func undo(id: String) async -> Bool { undone = id; return undoSucceeds }
+        var undoRefused: OutboxTakeBack?
+        func undoOutcome(id: String) async -> OutboxTakeBack {
+            if let undoRefused { undone = id; return undoRefused }
+            return await undo(id: id) ? .done : .tooLate
+        }
         func entries(accounts: Set<String>) async -> [OutboxUIEntry] { [] }
     }
 

@@ -15,9 +15,27 @@ public protocol SecretStore: Sendable {
     /// data-protection keychain answers errSecInteractionNotAllowed), as opposed to `[]`, which
     /// means the query ran and found nothing.
     func listAccounts(withPrefix prefix: String) -> [String]?
+    /// The names starting with `prefix` that can be read now, and whether that is all of them. A
+    /// locked Mac cannot list a group holding an item written WhenUnlocked, yet can still read every
+    /// item written after-first-unlock (live check, 2026-12-21); nil when even those cannot be read.
+    func listReadable(withPrefix prefix: String) -> ReadableListing?
+}
+
+/// What `SecretStore.listReadable` found: `complete` is false when some items could not be listed.
+public struct ReadableListing: Equatable, Sendable {
+    public let names: [String]
+    public let complete: Bool
+    public init(names: [String], complete: Bool) {
+        self.names = names
+        self.complete = complete
+    }
 }
 
 extension SecretStore {
+    public func listReadable(withPrefix prefix: String) -> ReadableListing? {
+        listAccounts(withPrefix: prefix).map { ReadableListing(names: $0, complete: true) }
+    }
+
     /// `listAccounts` with a failed read counted as nothing, for callers that do not care why.
     public func accounts(withPrefix prefix: String) -> [String] { listAccounts(withPrefix: prefix) ?? [] }
 }
@@ -35,9 +53,16 @@ public protocol TokenClassStore: SecretStore {
 public struct KeychainStore: TokenClassStore {
     static let service = "com.greenwichsteps.farnsworth"
 
-    /// The shared access group (GRE-284 step 2): the app and its notification extension both
-    /// carry it, so the extension can read the tokens with the app quit.
-    public static let sharedAccessGroup = "T8FBT334MV.com.greenwichsteps.farnsworth.shared"
+    /// The shared access group: the app and its notification extension both carry it, so the
+    /// extension can read the tokens with the app closed (GRE-284 step 2). Since decision 3's second
+    /// design (2026-12-21) it is a group only builds that check the signed queue are entitled to:
+    /// every published build before 7 carries `retiredAccessGroup` instead, so one launched by a
+    /// program that planted a row in the store finds no sign-in and cannot send it.
+    public static let sharedAccessGroup = "T8FBT334MV.com.greenwichsteps.farnsworth.keys"
+
+    /// The group builds through 6 kept everything in. Only the app is still entitled to it, and only
+    /// to move items out of it once and then keep it empty (`Keychain.moveFromRetiredGroup`).
+    public static let retiredAccessGroup = "T8FBT334MV.com.greenwichsteps.farnsworth.shared"
 
     /// Today's file-based login keychain, where every token lived before step 2. Its class stays
     /// WhenUnlocked: tokens are only ever moved OUT of it (`Keychain.migrateToShared`).
@@ -49,6 +74,9 @@ public struct KeychainStore: TokenClassStore {
     /// WhenUnlocked move once at launch (`Keychain.reclassTokens`).
     public static let shared = KeychainStore(accessGroup: sharedAccessGroup,
                                              accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+    /// The retired group, read and emptied by the move only. Same class as `shared`.
+    public static let retired = KeychainStore(accessGroup: retiredAccessGroup,
+                                              accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
     /// The NON-SECRET push values (refs, cursors, device id, heartbeat, paused, bannered): the same
     /// store as `shared`, same group and same class, since tokens moved to after-first-unlock too.
     /// Kept as its own name so a reader can tell push state from tokens at each call site.
@@ -126,8 +154,18 @@ public struct KeychainStore: TokenClassStore {
         return SecItemAdd(q.merging(attrs) { _, new in new } as CFDictionary, nil) == errSecSuccess
     }
 
+    /// The groups a delete reaches. The shared group's also reaches the retired one, so an item deleted
+    /// while a keychain move is cut short (a scripting switch turned off, an account removed) cannot
+    /// be copied back by the next launch's move (security review of 51a7d6ec, 1). Harmless after the
+    /// move, which keeps the retired group empty; a build without that group deletes nothing there.
+    var deleteGroups: [String?] {
+        accessGroup == Self.sharedAccessGroup ? [accessGroup, Self.retiredAccessGroup] : [accessGroup]
+    }
+
     public func delete(_ account: String) {
-        SecItemDelete(base(account) as CFDictionary)
+        for group in deleteGroups {
+            SecItemDelete(KeychainStore(accessGroup: group, accessible: accessible).base(account) as CFDictionary)
+        }
     }
 
     /// What one item's read says about the lock, for a caller that must tell "the keychain is
@@ -136,12 +174,16 @@ public struct KeychainStore: TokenClassStore {
     /// moved, on any locked Mac) the read answers `errSecInteractionNotAllowed`.
     public enum Probe: Equatable, Sendable {
         case present, absent, locked, other
+        /// The build has no entitlement for the keychain group (errSecMissingEntitlement): an outside,
+        /// ad-hoc build. Permanent for this copy of the app, unlike `.other`.
+        case missingEntitlement
 
         public static func classify(_ status: OSStatus) -> Probe {
             switch status {
             case errSecSuccess: return .present
             case errSecItemNotFound: return .absent
             case errSecInteractionNotAllowed: return .locked
+            case errSecMissingEntitlement: return .missingEntitlement
             default: return .other
             }
         }
@@ -168,8 +210,24 @@ public struct KeychainStore: TokenClassStore {
         return attrs[kSecAttrAccessible as String] as? String
     }
 
+    /// The whole group first; when a locked Mac refuses that search (an item written WhenUnlocked
+    /// seals it, errSecInteractionNotAllowed), the after-first-unlock items alone, as incomplete.
+    /// The login keychain has no classes to split by and answers as `listAccounts` does.
+    public func listReadable(withPrefix prefix: String) -> ReadableListing? {
+        if let all = listAccounts(withPrefix: prefix) { return ReadableListing(names: all, complete: true) }
+        guard accessGroup != nil,
+              let readable = listAccounts(withPrefix: prefix,
+                                          accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly) else { return nil }
+        return ReadableListing(names: readable, complete: false)
+    }
+
     public func listAccounts(withPrefix prefix: String) -> [String]? {
+        listAccounts(withPrefix: prefix, accessible: nil)
+    }
+
+    private func listAccounts(withPrefix prefix: String, accessible: CFString?) -> [String]? {
         var query = base()
+        if let accessible { query[kSecAttrAccessible as String] = accessible }
         query[kSecReturnAttributes as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitAll
         var out: CFTypeRef?

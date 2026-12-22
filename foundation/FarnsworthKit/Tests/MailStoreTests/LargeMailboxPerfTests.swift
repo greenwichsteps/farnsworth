@@ -207,7 +207,7 @@ final class LargeMailboxPerfTests: XCTestCase {
             .appendingPathComponent("farnsworth-perf-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent("perf.sqlite")
-        let store = try MailStore.onDisk(at: url)
+        let store = try MailStore.onDisk(at: url, queue: .ephemeral())
 
         let labels = ["INBOX", "UNREAD", "STARRED", "TRASH", "SPAM", "SENT", "IMPORTANT"] + Self.categories
             + ["Label_1", "Label_rare"]

@@ -46,7 +46,7 @@ final class NotificationSettingTests: XCTestCase {
 
     /// Waits for `expected` to be posted, then gives any stray banner the same time to show up.
     private func posted(_ spy: N.Spy, containing expected: String) async -> [String] {
-        for _ in 0..<200 {
+        for _ in 0..<2000 {
             if await spy.posted().contains(where: { $0.messageID == expected }) { break }
             try? await Task.sleep(for: .milliseconds(5))
         }
@@ -161,7 +161,7 @@ final class NotificationSettingTests: XCTestCase {
 
         await c.syncNow(reconcilingLabels: false)
 
-        for _ in 0..<200 where await spy.posted().isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<2000 where await spy.posted().isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
         let bodies = await spy.posted().map(\.body)
         XCTAssertEqual(bodies, ["in your mail"])
     }

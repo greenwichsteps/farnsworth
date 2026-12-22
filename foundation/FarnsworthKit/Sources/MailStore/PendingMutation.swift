@@ -15,6 +15,9 @@ public struct PendingMutation: Codable, FetchableRecord, PersistableRecord, Equa
     public var createdAt: Date
     public var lastAttemptAt: Date?   // when the last flush attempt failed; NULL = never tried (retry now)
     public var operation: String      // "modify" | "trash" | "untrash"
+    /// Proof Farnsworth queued this change (`QueueSigner`). The store fills it on insert; a row
+    /// without a valid one is never applied.
+    public var mac: String?
 
     public var addLabelIDs: [String] { addLabels.isEmpty ? [] : addLabels.components(separatedBy: ",") }
     public var removeLabelIDs: [String] { removeLabels.isEmpty ? [] : removeLabels.components(separatedBy: ",") }

@@ -40,7 +40,18 @@ final class EmailNamedBodyHeightTests: XCTestCase {
         while !condition(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
     }
 
-    private func settle() { RunLoop.main.run(until: Date().addingTimeInterval(0.8)) }
+    /// Pumps the run loop until the view's height has held still for half a second with nothing loading
+    /// (10 s cap). A fixed wait here was a guess at how fast WebKit lays out, which a slow runner can lose.
+    private func settle(_ web: WKWebView) {
+        let end = Date().addingTimeInterval(10)
+        var last = -1.0, stillSince = Date()
+        while Date() < end {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            let h = web.frame.height
+            if h != last || web.isLoading { last = h; stillSince = Date() }
+            else if Date().timeIntervalSince(stillSince) >= 0.5 { return }
+        }
+    }
 
     /// The settled height of `html` in a view hosted as production hosts it.
     private func height(_ html: String, folds: Bool, open: Bool = false) throws -> CGFloat {
@@ -51,8 +62,8 @@ final class EmailNamedBodyHeightTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         let web = try XCTUnwrap(webView(in: window.contentView!))
         if folds { wait { holder.hasQuote != nil } }
-        settle()
-        if open { holder.shown = true; settle() }
+        settle(web)
+        if open { holder.shown = true; settle(web) }
         let h = web.frame.height
         withExtendedLifetime(window) {}
         return h

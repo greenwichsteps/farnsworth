@@ -56,12 +56,29 @@ final class SpamBarTests: XCTestCase {
         XCTAssertFalse(pend.contains { $0.messageId == "m2" }, "and nothing else")
     }
 
-    /// The whole point of the button: the conversation leaves Spam, so its row goes and the pane clears.
-    func testNotSpamTakesTheConversationOutOfSpam() async throws {
+    /// The whole point of the button: the conversation leaves Spam, so its row goes and the pane stops
+    /// showing it. What opens instead is Settings > Viewing > After archive or delete, run in a task
+    /// (`openSuccessorTask`) that the test awaits: asserting before it finished passed only on a fast
+    /// Mac, and failed on GitHub's macOS 26 runner (public CI, build 6).
+    func testNotSpamTakesTheConversationOutOfSpamAndOpensTheNextRow() async throws {
         let (c, _) = try await spamCoordinator()
+        c.nextSelection = .below          // the default; t1 was the last row, so the one above opens
         await c.select(.thread("t1"))
 
         await c.notSpamOpenConversation()
+        await c.openSuccessorTask?.value
+
+        XCTAssertEqual(c.list.rows.map(\.id), [.thread("t2")])
+        XCTAssertEqual(c.reading.target, .thread("t2"), "the pane must not keep showing mail that has left the mailbox")
+    }
+
+    func testNotSpamWithOpenNothingEmptiesThePane() async throws {
+        let (c, _) = try await spamCoordinator()
+        c.nextSelection = .none
+        await c.select(.thread("t1"))
+
+        await c.notSpamOpenConversation()
+        await c.openSuccessorTask?.value
 
         XCTAssertEqual(c.list.rows.map(\.id), [.thread("t2")])
         XCTAssertNil(c.reading.target, "the pane must not keep showing mail that has left the mailbox")

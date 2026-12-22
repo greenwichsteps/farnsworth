@@ -23,6 +23,6 @@ final class PendingCloseWorkTests: XCTestCase {
         let work = PendingCloseWork()
         let start = ContinuousClock.now
         await work.drain()
-        XCTAssertLessThan(ContinuousClock.now - start, .milliseconds(50))
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(1))   // only has to beat real work; 50 ms was a guess at the machine
     }
 }

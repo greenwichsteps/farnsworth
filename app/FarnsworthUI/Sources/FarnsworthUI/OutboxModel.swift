@@ -25,9 +25,68 @@ public final class OutboxModel {
         // Never a row on its way to Gmail (review 3-compose-send #8); `SendOutbox.cancel` refuses it
         // too, atomically, for a row that started sending after this list was read.
         if let entry = entries.first(where: { $0.id == id }), !Self.canCancel(entry) { return }
-        await outbox.cancel(id: id)
+        notice = nil
+        switch await outbox.cancelOutcome(id: id) {
+        case .done: break
+        case .tooLate: notice = Self.cancelTooLate
+        case .refused(let anotherCopy): notice = anotherCopy ? Self.cancelRefusedAnotherCopy : Self.cancelRefused
+        }
         await load(accounts: accounts)
     }
+
+    /// Rows that wait for the user's OK whose draft Gmail no longer has: they offer only Discard.
+    public private(set) var goneDrafts: Set<String> = []
+    /// Said under the list when Open Draft could not reach Gmail; cleared by the next try.
+    public private(set) var notice: String?
+
+    /// Open Draft on a row that waits for the user's OK (security review of the fix round, 1): the
+    /// draft is read from Gmail, `compose` opens it (message id, account), and the row leaves the
+    /// Outbox, since sending from compose queues its own row; until sent, the draft stays in Drafts.
+    public func openDraft(id: String, accounts: Set<String>, compose: (String, String) -> Void) async {
+        notice = nil
+        switch await outbox.prepareDraft(id: id) {
+        case .ready(let messageID, let accountId):
+            // The row leaves first (third review): a row still queued while the user sends the draft
+            // from compose would send it twice.
+            guard await outbox.discard(id: id) else {
+                notice = Self.discardNotFinal
+                await load(accounts: accounts)
+                return
+            }
+            compose(messageID, accountId)
+            await load(accounts: accounts)
+        case .gone:
+            goneDrafts.insert(id)
+        case .unavailable:
+            notice = Self.draftUnavailable
+        }
+    }
+
+    /// Discard on a row that waits for the user's OK: the row goes, the Gmail draft stays in Drafts.
+    /// A discard the store refused (it could not make it final) is said under the list, not left to
+    /// look done.
+    public func discard(id: String, accounts: Set<String>) async {
+        notice = nil
+        if await outbox.discard(id: id) {
+            goneDrafts.remove(id)
+        } else {
+            notice = Self.discardNotFinal
+        }
+        await load(accounts: accounts)
+    }
+
+    /// The state of a row that failed the queue's check (fix round 2026-12-20: fail visible).
+    public static let needsYourOK = "Needs your OK"
+    public static let needsYourOKExplanation = "Farnsworth could not confirm that it queued this message. Open the draft to check it before you send it."
+    public static let draftGoneExplanation = "This draft is no longer in Gmail."
+    public static let draftUnavailable = "Couldn't reach Gmail to open the draft. Try again."
+    public static let discardConfirmationTitle = "Discard this message from the Outbox?"
+    public static let discardConfirmationMessage = "It isn't sent. The draft stays in Drafts."
+    /// Security review 2026-12-21, 2: a Discard the keychain could not record.
+    public static let cancelRefusedAnotherCopy = "Not canceled. Another copy of Farnsworth is open and may still send it. Quit both, then open one."
+    public static let cancelTooLate = "Too late to cancel. The message was sent or is being sent."
+    public static let cancelRefused = "Farnsworth couldn't cancel this right now. It's still in the Outbox. Try again."
+    public static let discardNotFinal = "Farnsworth couldn't remove this from the Outbox safely right now. It isn't sent. Try again later."
 
     /// Whether a row offers Cancel: not while it is being sent (review 3-compose-send #8), when Gmail
     /// may already be delivering it.

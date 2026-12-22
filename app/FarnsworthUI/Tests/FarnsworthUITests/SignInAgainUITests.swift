@@ -38,7 +38,7 @@ final class SignInAgainUITests: XCTestCase {
                                               message: "The Internet connection appears to be offline.")
 
     private func waitFor(_ predicate: () async -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while Date() < deadline {
             if await predicate() { return true }
             try? await Task.sleep(for: .milliseconds(1))
@@ -195,7 +195,7 @@ final class StatusButtonOwnershipTests: XCTestCase {
     }
 
     private func waitFor(_ predicate: () async -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while Date() < deadline {
             if await predicate() { return true }
             try? await Task.sleep(for: .milliseconds(1))

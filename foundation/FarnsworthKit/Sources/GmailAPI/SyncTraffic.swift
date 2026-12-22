@@ -117,6 +117,10 @@ public actor SyncTraffic {
     /// For tests: the account's current cooldown length.
     public func cooldownLength(_ account: String) -> Duration? { lastCooldown[account] }
 
+    /// For tests: how many requests are waiting or running ahead of the account's backfill, so a test can
+    /// see one is queued instead of guessing from a sleep.
+    public func aheadOfBackfill(_ account: String) -> Int { foreground[account] ?? 0 }
+
     /// For tests: whether anything holds or waits for the account's lane.
     public func isIdle(_ account: String) -> Bool { foreground[account] == nil && !backgroundBusy.contains(account) }
 }

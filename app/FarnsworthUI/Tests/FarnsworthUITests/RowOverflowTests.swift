@@ -153,6 +153,22 @@ final class RowOverflowTests: XCTestCase {
                        "the row drew outside a \(MailboxColumns.listMin)pt list column")
     }
 
+    /// Fix round 2026-12-20: a send that waits for the user's OK, with the longest text it carries,
+    /// in the narrowest list column; and its draft-gone form.
+    func testANeedsYourOKRowStaysInsideTheNarrowestList() throws {
+        let entry = OutboxUIEntry(id: "1", to: "someone.with.a.long.address@greystoneco.example",
+                                  subject: "A subject long enough to need truncating in any column",
+                                  status: "queued", error: nil, needsYourOK: true)
+        for gone in [false, true] {
+            let view = NeedsYourOKRowView(entry: entry, draftGone: gone, openDraft: {}, discard: {})
+                .environment(\.palette, Palette.light)
+            XCTAssertEqual(try inkBeyond(view, width: MailboxColumns.listMin), 0,
+                           "gone=\(gone): the row drew outside a \(MailboxColumns.listMin)pt list column")
+            try appearanceRender(view, width: MailboxColumns.listMin, height: 140, dark: false,
+                                 png: "outbox-needs-ok-\(gone ? "gone" : "open")")
+        }
+    }
+
     func testACodeRowStaysInsideTheNarrowestList() throws {
         let row = MailRow(id: .thread("t1"), threadID: "t1",
                           participants: [Person(name: "A Sender With A Rather Long Display Name", address: "no-reply@example.com")],
@@ -836,8 +852,13 @@ final class RowOverflowTests: XCTestCase {
         let scripting = ScriptingSettings(consent: ScriptingConsent(store: NoScriptingSwitches(), auth: NoDeviceOwnerAuth()),
                                           toolPath: "/Applications/Farnsworth.app/Contents/Helpers/farnsworth",
                                           agentInstructions: URL(fileURLWithPath: "/Applications/Farnsworth.app/Contents/Resources/AGENTS.md"))
+        // A build that cannot protect its queue says so in one more sentence (fix round M5).
+        let unprotected = ScriptingSettings(consent: scripting.consent, toolPath: scripting.toolPath,
+                                            agentInstructions: scripting.agentInstructions, queueProtected: false)
         let panes: [(String, AnyView, CGFloat)] = [
             ("general", AnyView(GeneralSettingsPane(mac: mac, scripting: scripting).belowToolbar()), SettingsView.generalHeight),
+            ("general-unprotected", AnyView(GeneralSettingsPane(mac: mac, scripting: unprotected).belowToolbar()),
+             SettingsView.generalHeight),
             ("viewing", AnyView(ViewingSettingsPane(store: nil).belowToolbar()), SettingsView.viewingHeight),
             ("notifications", AnyView(NotificationSettingsPane().belowToolbar()), SettingsView.notificationsHeight),
         ]

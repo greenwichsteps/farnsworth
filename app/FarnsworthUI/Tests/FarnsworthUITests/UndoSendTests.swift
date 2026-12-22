@@ -122,7 +122,7 @@ final class UndoSendAppTests: XCTestCase {
         await c.select(item: .systemLabel(id: "INBOX", name: "Inbox"))
         await c.archive(.thread("T"))
 
-        try await Task.sleep(for: .milliseconds(120))   // past the triage line, inside the hold
+        await c.statusClearTask?.value   // past the triage line (its own clear ran), inside the hold
 
         XCTAssertNil(c.statusMessage, "the triage line outlived its own duration")
         let action = try XCTUnwrap(c.statusAction, "the undo window ended early")
@@ -184,7 +184,7 @@ final class UndoSendAppTests: XCTestCase {
         let c = try await coordinator(ob)
         let start = ContinuousClock.now
         await c.heldSendsSettled()
-        XCTAssertLessThan(ContinuousClock.now - start, .milliseconds(50), "nothing held: no wait")
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(1), "nothing held: no wait")   // vs. 0.2 s and 0.4 s holds below
 
         await c.afterSend(.init(archiveThreadID: nil, archiveAccountID: nil, entryID: "e1", holdSeconds: 0.2))
         await c.afterSend(.init(archiveThreadID: nil, archiveAccountID: nil, entryID: "e2", holdSeconds: 0.4))
@@ -239,6 +239,26 @@ final class UndoSendAppTests: XCTestCase {
 
     /// The answer comes from the store's atomic take-back, never from our own timer. The two disagree
     /// exactly when it matters: the user presses Undo as the hold expires.
+    /// Final review I2: refused because another copy is open, the message is still queued and may
+    /// still go; "Too late ... was sent" would be false.
+    func testAnUndoRefusedBecauseAnotherCopyIsOpenSaysSoRatherThanTooLate() async throws {
+        let ob = FakeOutboxing()
+        ob.undoRefused = .refused(anotherCopy: true)
+        let c = try await coordinator(ob)
+        await c.afterSend(.init(archiveThreadID: nil, archiveAccountID: nil, entryID: "e1", holdSeconds: 5))
+        await c.undoSend("e1")
+        XCTAssertEqual(c.statusMessage, MailboxCoordinator.undoRefusedAnotherCopy)
+    }
+
+    func testAnUndoRefusedForAnotherReasonDoesNotClaimItWasSent() async throws {
+        let ob = FakeOutboxing()
+        ob.undoRefused = .refused(anotherCopy: false)
+        let c = try await coordinator(ob)
+        await c.afterSend(.init(archiveThreadID: nil, archiveAccountID: nil, entryID: "e1", holdSeconds: 5))
+        await c.undoSend("e1")
+        XCTAssertEqual(c.statusMessage, MailboxCoordinator.undoRefused)
+    }
+
     func testAnUndoThatLostTheRaceIsReportedAsSuchRatherThanClaimed() async throws {
         let ob = FakeOutboxing()
         ob.undoSucceeds = false
@@ -273,7 +293,7 @@ final class UndoSendAppTests: XCTestCase {
 
         // The OLDER one, through its own choice: the mapping from item to message is what matters.
         action.choices[1].run()
-        for _ in 0..<200 where ob.undone == nil { try await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<2000 where ob.undone == nil { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(ob.undone, "e1", "the first message's choice took back some other message")
 
         let rest = try XCTUnwrap(c.statusAction, "undoing one took away the other's Undo")

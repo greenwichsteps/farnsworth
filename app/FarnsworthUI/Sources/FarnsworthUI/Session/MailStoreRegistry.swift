@@ -13,12 +13,14 @@ import MailStore
 public enum MailStoreRegistry {
     private static var open: [String: MailStore] = [:]
 
-    /// The store for `url`, opened (and migrated) on the first call only.
-    public static func store(at url: URL) throws -> MailStore {
-        let key = url.standardizedFileURL.path
-        if let existing = open[key] { return existing }
-        let store = try MailStore.onDisk(at: url)
-        open[key] = store
+    /// The store for `url`, opened (and migrated) on the first call only. `queue` is asked for only
+    /// then: the key and ledger that protect queued sends and changes (`QueueSigner`), read from
+    /// the keychain once per process.
+    public static func store(at url: URL, queue: () -> QueueProtection) throws -> MailStore {
+        let path = url.standardizedFileURL.path
+        if let existing = open[path] { return existing }
+        let store = try MailStore.onDisk(at: url, queue: queue())
+        open[path] = store
         return store
     }
 }

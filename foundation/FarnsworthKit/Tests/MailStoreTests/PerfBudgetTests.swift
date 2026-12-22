@@ -29,7 +29,7 @@ final class PerfBudgetTests: XCTestCase {
             .appendingPathComponent("farnsworth-budget-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent("mail.sqlite")
-        let store = try MailStore.onDisk(at: url)
+        let store = try MailStore.onDisk(at: url, queue: .ephemeral())
         try await store.upsertLabels([Label(id: "INBOX", name: "Inbox", type: "system"),
                                       Label(id: "UNREAD", name: "Unread", type: "system"),
                                       Label(id: "TRASH", name: "Trash", type: "system"),

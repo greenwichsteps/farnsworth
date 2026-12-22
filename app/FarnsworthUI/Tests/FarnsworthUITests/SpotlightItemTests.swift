@@ -147,6 +147,14 @@ final class SpotlightItemTests: XCTestCase {
         let ours = try XCTUnwrap(declared.first { $0["UTTypeIdentifier"] as? String == type.identifier })
         XCTAssertEqual(ours["UTTypeConformsTo"] as? [String], ["public.content"])
     }
+    /// GRE-784: when the message was last opened in Farnsworth, which Spotlight ranks by; none when never.
+    func testTheItemCarriesWhenItWasLastUsed() {
+        let never = SpotlightItem(summary()).searchableItem().attributeSet
+        XCTAssertNil(never.lastUsedDate)
+        let t = Date(timeIntervalSince1970: 2_000_000)
+        let used = SpotlightItem(summary()).usedAt(t).searchableItem().attributeSet
+        XCTAssertEqual(used.lastUsedDate, t)
+    }
 }
 
 /// GRE-594: Spotlight keeps an item for years and shows it to anyone at the Mac; a sign-in code is

@@ -301,8 +301,9 @@ final class TriageUndoTests: XCTestCase {
         await c.start()
 
         let action = Task { await c.archive(.thread("t1")) }
-        // Give the optimistic write a moment; the flush is still hanging.
-        try await Task.sleep(for: .milliseconds(300))
+        // Wait (up to 10 s) for the optimistic write; the flush hangs for 60 s, so an undo armed only
+        // after it would still be nil here.
+        for _ in 0..<1000 where c.pendingUndo == nil { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertNotNil(c.pendingUndo, "⌘Z was dead until the network answered")
         action.cancel()
     }
@@ -584,7 +585,7 @@ final class TriageUndoTests: XCTestCase {
         XCTAssertEqual(button.message, "Archived")
         XCTAssertFalse(button.prominent, "the prominent slot is Undo Send's")
         button.run()
-        for _ in 0..<50 where try await !labels(s).contains("INBOX") { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<1000 where try await !labels(s).contains("INBOX") { try await Task.sleep(for: .milliseconds(10)) }
         let now = try await labels(s)
         XCTAssertTrue(now.contains("INBOX"), "the status line's Undo did not put it back")
         XCTAssertNil(c.statusAction, "the button stayed after its undo was taken")
@@ -623,7 +624,7 @@ final class TriageUndoTests: XCTestCase {
         await c.start()
         await c.trash([.thread("t1"), .thread("t2"), .thread("t3")])
         XCTAssertEqual(c.statusMessage, "Moved 3 conversations to Trash")
-        for _ in 0..<100 where c.statusMessage != nil { try await Task.sleep(for: .milliseconds(10)) }
+        await c.statusClearTask?.value
         XCTAssertNil(c.statusMessage, "the confirmation never cleared")
         let button = try XCTUnwrap(c.statusButton, "Undo went away with the confirmation")
         XCTAssertEqual(button.message, "Moved 3 conversations to Trash")

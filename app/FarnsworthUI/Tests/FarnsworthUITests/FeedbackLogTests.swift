@@ -93,7 +93,7 @@ final class FeedbackLogTests: XCTestCase {
         Logger(subsystem: "com.example.other", category: "x").info("\(other, privacy: .public)")
 
         var text = ""
-        for _ in 0..<20 {
+        for _ in 0..<100 {   // up to 10 s for the unified log to show the line
             text = try XCTUnwrap(FeedbackLog.collect(since: start))
             if text.contains(marker) { break }
             try await Task.sleep(nanoseconds: 100_000_000)

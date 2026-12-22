@@ -42,7 +42,7 @@ final class SessionModelTests: XCTestCase {
     /// than hanging the suite. Deliberately a short `sleep` rather than `Task.yield()`: yielding does not
     /// guarantee the other task progresses, so a yield-counted loop is flaky under load.
     private func waitFor(_ predicate: () -> Bool) async {
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while !predicate() && Date() < deadline {
             try? await Task.sleep(for: .milliseconds(1))
         }
@@ -51,7 +51,7 @@ final class SessionModelTests: XCTestCase {
     /// The async overload: `predicate` itself needs to hop actors (e.g. reading an actor-isolated
     /// counter), which the synchronous form above cannot express.
     private func waitFor(_ predicate: () async -> Bool) async {
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await !predicate() && Date() < deadline { try? await Task.sleep(for: .milliseconds(1)) }
     }
 
@@ -63,7 +63,7 @@ final class SessionModelTests: XCTestCase {
     /// `signInTask?.cancel()` deleted), and an unbounded `await task.value` HANGS the suite when cancel
     /// does not work instead of failing it.
     private func waitForCompletion(_ done: Done) async -> Bool {
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while Date() < deadline {
             if await done.isSet { return true }
             try? await Task.sleep(for: .milliseconds(1))
@@ -171,7 +171,7 @@ final class SessionModelTests: XCTestCase {
         XCTAssertEqual(fullsAfterReady, 0)   // already synced -> no full sync
         // the delta is fire-and-forget; poll the actor's counter (deterministic, no sleep-race)
         var ran = false
-        for _ in 0..<200 where !ran {
+        for _ in 0..<1000 where !ran {
             if await sync.deltas >= 1 { ran = true } else { try await Task.sleep(nanoseconds: 10_000_000) }
         }
         XCTAssertTrue(ran, "background delta should have run")
@@ -283,7 +283,7 @@ final class SessionModelTests: XCTestCase {
 
         await m.start()
         // The launch delta is fire-and-forget, so let it run.
-        for _ in 0..<20 where await sync.labelCount() == 0 { await Task.yield() }
+        for _ in 0..<1000 where await sync.labelCount() == 0 { try? await Task.sleep(for: .milliseconds(10)) }
 
         let labels = await sync.labelCount()
         XCTAssertEqual(labels, 1, "launch did not list labels, so a label made in Gmail stayed invisible")

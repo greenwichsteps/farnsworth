@@ -143,6 +143,9 @@ final class TerminationFlush: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         pushHandoff?.ended()
+        // Queue ids reserved and not used go back, and any ledger change not saved yet (a failed save,
+        // a revocation the lock file held up) is saved now (fix round M4, L6).
+        outbox?.store.prepareQueueForQuit()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

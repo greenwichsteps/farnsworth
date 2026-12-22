@@ -67,7 +67,52 @@ public struct SendOutbox: Sendable {
     /// than swallow: telling the user a sent message was undone is worse than telling them it was too
     /// late.
     public func undo(id: String) async -> Bool {
-        ((try? await store.claimOutboxForUndo(id: id)) ?? false)
+        await undoOutcome(id: id) == .undone
+    }
+
+    public enum UndoOutcome: Equatable, Sendable {
+        case undone
+        /// The send already went (or is going).
+        case tooLate
+        /// Not taken back, and NOT sent by this copy: the row is still queued.
+        case refused(anotherCopy: Bool)
+    }
+
+    /// A refusal is not "too late" (final review of signed-queue-3, I2): the row is still queued, and
+    /// with another copy open that copy may still send it, so the caller must say so.
+    public func undoOutcome(id: String) async -> UndoOutcome {
+        do { return try await store.claimOutboxForUndo(id: id) ? .undone : .tooLate }
+        catch QueueLedgerError.anotherCopy { return .refused(anotherCopy: true) }
+        catch { return .refused(anotherCopy: false) }
+    }
+
+    public func cancelOutcome(id: String) async -> UndoOutcome {
+        // Scoped for the same reason, and the consequence here is worse: unqualified, `e` was nil
+        // for a non-migrated account, so the Gmail draft was never deleted while the row still
+        // vanished from the pane. The user cancels; the message stays in Drafts forever.
+        // The lookup stays on VERIFIED rows: the draft it names is deleted below, and an unverified
+        // row's draft id is writable by other programs. A copy that found another writer verifies
+        // nothing, so an empty lookup there is a refusal, not "nothing to cancel".
+        guard let e = try? await store.outboxEntries(accountId: accountId).first(where: { $0.id == id }) else {
+            // Done only when the row is really gone; one still queued (or a queue that cannot be
+            // read) is a refusal (security review of e85dfd7a).
+            guard let all = try? await store.outboxListing(accountId: accountId) else { return .refused(anotherCopy: false) }
+            if store.queueHasAnotherWriter { return .refused(anotherCopy: true) }
+            if all.contains(where: { $0.entry.id == id }) { return .refused(anotherCopy: false) }
+            // Gone from the table: the ledger still decides (security review of afab556c), so a row
+            // taken away and put back later is not sent. A live id is revoked (undone); an id
+            // already used or never queued is too late.
+            return await undoOutcome(id: id)
+        }
+        // Taken back atomically, as Undo is (review 3-compose-send #8): a row a flush has already
+        // claimed is on its way to Gmail, so it is left alone rather than deleted mid-send, which
+        // could leave the message sent while the row vanished as if canceled.
+        switch await undoOutcome(id: id) {
+        case .undone: break
+        case let other: return other
+        }
+        if let d = e.draftId { try? await api.deleteDraft(id: d) }
+        return .undone
     }
 
     /// `ignoringHolds` sends everything queued regardless of its Undo Send window.
@@ -142,15 +187,59 @@ public struct SendOutbox: Sendable {
     }
 
     public func cancel(id: String) async {
-        // Scoped for the same reason, and the consequence here is worse: unqualified, `e` was nil
-        // for a non-migrated account, so the Gmail draft was never deleted while the row still
-        // vanished from the pane. The user cancels; the message stays in Drafts forever.
-        guard let e = try? await store.outboxEntries(accountId: accountId).first(where: { $0.id == id }) else { return }
-        // Taken back atomically, as Undo is (review 3-compose-send #8): a row a flush has already
-        // claimed is on its way to Gmail, so it is left alone rather than deleted mid-send, which
-        // could leave the message sent while the row vanished as if canceled.
-        guard (try? await store.claimOutboxForUndo(id: id)) == true else { return }
-        if let d = e.draftId { try? await api.deleteDraft(id: d) }
+        _ = await cancelOutcome(id: id)
+    }
+
+    /// What Open Draft found for a row that waits for the user's OK.
+    public enum DraftOpening: Equatable, Sendable {
+        /// The draft's message, read again from Gmail into the store: compose may open it.
+        case ready(messageID: String)
+        /// Gmail has no such draft: only Discard is left.
+        case gone
+        /// Gmail could not be asked (offline, say): try again later.
+        case unavailable
+    }
+
+    /// Open Draft, on a row that waits for the user's OK (security review of the fix round, 1). The
+    /// row's own `toSummary` and `subject` are writable by any program, so nothing is approved from
+    /// them: the draft the row names is read from GMAIL (its message id, headers and body), over
+    /// whatever the local tables hold, so compose shows what would really be sent. Sends nothing.
+    public func prepareToOpenDraft(id: String, inlineImageDirectory: URL) async -> DraftOpening {
+        guard let row = try? await store.outboxListing(accountId: accountId).first(where: { $0.entry.id == id })?.entry,
+              let draftId = row.draftId
+        else { return .gone }
+        let messageID: String
+        do {
+            guard let m = try await api.draftMessageID(id: draftId) else { return .gone }
+            messageID = m
+        } catch GmailError.http(let status, _) where status == 404 {
+            return .gone
+        } catch {
+            return .unavailable
+        }
+        do {
+            // Exactly this message, and only as Gmail returned it: fail closed otherwise (second review).
+            switch try await SyncEngine(api: api, store: store, accountId: accountId).ingestExactly(id: messageID) {
+            case .returned: break
+            case .gone: return .gone
+            case .missing: return .unavailable
+            }
+            try await BodyFetcher(api: api, store: store, inlineImageDirectory: inlineImageDirectory,
+                                  accountId: accountId).fetchBody(messageID: messageID)
+        } catch GmailError.http(let status, _) where status == 404 {
+            return .gone
+        } catch {
+            return .unavailable
+        }
+        return .ready(messageID: messageID)
+    }
+
+    /// Discard, chosen in the Outbox on a row that waits for the user's OK: the row goes, the Gmail
+    /// draft stays in Drafts (unlike `cancel`, which deletes it). False when the store refused it
+    /// (its revocation could not be stored, or another copy is open): the row stays.
+    @discardableResult
+    public func discard(id: String) async -> Bool {
+        (try? await store.discardOutboxEntry(id: id)) != nil
     }
 
     /// This sender's queue. It returned every account's before, which contradicted the account this

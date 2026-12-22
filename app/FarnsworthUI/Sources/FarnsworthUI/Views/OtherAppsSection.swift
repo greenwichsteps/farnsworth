@@ -10,11 +10,15 @@ public struct ScriptingSettings {
     public let consent: ScriptingConsent
     public let toolPath: String?
     public let agentInstructions: URL?
+    /// False in a build with no keychain group (an outside build): its queue cannot be protected, so
+    /// the Send switch says so (fix round M5).
+    public let queueProtected: Bool
 
-    public init(consent: ScriptingConsent, toolPath: String?, agentInstructions: URL?) {
+    public init(consent: ScriptingConsent, toolPath: String?, agentInstructions: URL?, queueProtected: Bool = true) {
         self.consent = consent
         self.toolPath = toolPath
         self.agentInstructions = agentInstructions
+        self.queueProtected = queueProtected
     }
 }
 
@@ -45,6 +49,9 @@ struct OtherAppsSection: View {
         + "either way."
     static let sendTitle = "Let other apps send mail without asking"
     static let sendDetail = "Sends wait for your Undo send delay. Turning this on asks for Touch ID or your password."
+    /// In place of `sendDetail` in a build that cannot protect its queue (fix round M5). One line, as
+    /// `sendDetail` is: General has no room for another (`RowOverflowTests`).
+    static let unprotectedDetail = "Sends wait for your Undo send delay. This copy can't stop other programs from sending."
     static let toolTitle = "Command line tool"
     static let toolMissing = "Not found in this copy of Farnsworth."
     static let installButton = "Copy Install Command"
@@ -88,7 +95,7 @@ struct OtherAppsSection: View {
             .id("read-\(revision)")
             Toggle(isOn: sendBinding) {
                 Text(Self.sendTitle)
-                Text(Self.sendDetail)
+                Text(settings.queueProtected ? Self.sendDetail : Self.unprotectedDetail)
             }
             .id("send-\(revision)")
             LabeledContent {

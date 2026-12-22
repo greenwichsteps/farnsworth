@@ -23,6 +23,9 @@ public struct OutboxEntry: Codable, FetchableRecord, PersistableRecord, Equatabl
     /// A hold is NOT a status. The row stays "queued" throughout, so a crash during the hold recovers
     /// exactly as any other queued row does, and the hold survives with it.
     public var sendAfter: Date?
+    /// Proof Farnsworth wrote this row (`QueueSigner`). The store fills it on insert; a row without
+    /// a valid one is never sent. Nil on a value built in memory until the store signs it.
+    public var mac: String?
 
     public init(id: String, draftId: String?, threadId: String?, toSummary: String, subject: String,
                 status: String, attempts: Int, lastError: String?, createdAt: Date, lastAttemptAt: Date? = nil,

@@ -232,7 +232,7 @@ final class PushHandoffTests: XCTestCase {
     }
 
     private func waitFor(_ recorder: Recorder, count: Int) async -> [[String: String]] {
-        for _ in 0..<200 {
+        for _ in 0..<2000 {
             if recorder.synced.count >= count { break }
             try? await Task.sleep(for: .milliseconds(5))
         }
@@ -306,7 +306,7 @@ final class PushHandoffTests: XCTestCase {
     // MARK: bannered
 
     private func posted(_ spy: N.Spy, containing expected: String) async -> [String] {
-        for _ in 0..<200 {
+        for _ in 0..<2000 {
             if await spy.posted().contains(where: { $0.messageID == expected }) { break }
             try? await Task.sleep(for: .milliseconds(5))
         }

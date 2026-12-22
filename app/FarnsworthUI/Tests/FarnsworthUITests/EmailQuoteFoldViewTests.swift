@@ -51,7 +51,18 @@ final class EmailQuoteFoldViewTests: XCTestCase {
         while !condition(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
     }
 
-    private func settle() { RunLoop.main.run(until: Date().addingTimeInterval(0.6)) }
+    /// Pumps the run loop until the view's height has held still for half a second with nothing loading
+    /// (10 s cap). A fixed wait here was a guess at how fast WebKit lays out, which a slow runner can lose.
+    private func settle(_ web: WKWebView) {
+        let end = Date().addingTimeInterval(10)
+        var last = -1.0, stillSince = Date()
+        while Date() < end {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            let h = web.frame.height
+            if h != last || web.isLoading { last = h; stillSince = Date() }
+            else if Date().timeIntervalSince(stillSince) >= 0.5 { return }
+        }
+    }
 
     /// Synchronous on purpose: these tests pump the run loop, and an `async` test running on the main
     /// actor starves the main-queue work WebKit and SwiftUI need (probed: nothing loaded at all).
@@ -78,14 +89,14 @@ final class EmailQuoteFoldViewTests: XCTestCase {
         let holder = Holder(reply)
         let (window, web) = try host(holder)
         wait { holder.hasQuote != nil }
-        settle()
+        settle(web)
         let folded = web.frame.height
         holder.shown = true
-        settle()
+        settle(web)
         let open = web.frame.height
         XCTAssertGreaterThan(open, folded + 100, "showing the quote did not grow the view")
         holder.shown = false
-        settle()
+        settle(web)
         XCTAssertEqual(web.frame.height, folded, accuracy: 1)
         withExtendedLifetime(window) {}
     }
@@ -95,11 +106,11 @@ final class EmailQuoteFoldViewTests: XCTestCase {
         let (window, web) = try host(holder)
         wait { holder.hasQuote != nil }
         holder.shown = true
-        settle()
+        settle(web)
         let open = web.frame.height
         holder.history = []
         holder.policy = .remoteAllowed     // a policy change reloads the document
-        settle(); settle()
+        settle(web)
         XCTAssertFalse(holder.history.contains(false), "Load images must not flicker the toggle away")
         let shown = text(web)
         XCTAssertTrue(shown.contains("old line"), "the reload folded a quote the user had opened")
@@ -115,10 +126,10 @@ final class EmailQuoteFoldViewTests: XCTestCase {
         let (window, web) = try host(holder)
         wait { holder.hasQuote != nil }
         holder.shown = true
-        settle()
+        settle(web)
         holder.policy = .remoteAllowed     // reload; now the image request hangs
         wait({ web.isLoading }, seconds: 2)
-        settle(); settle()
+        wait({ self.text(web).contains("old line") }, seconds: 10)   // the image never loads, so no height settles
         XCTAssertTrue(web.isLoading, "the fixture needs the load to still be in flight")
         XCTAssertTrue(text(web).contains("old line"), "the quote stayed hidden until every image loaded")
         withExtendedLifetime(window) {}
@@ -130,7 +141,7 @@ final class EmailQuoteFoldViewTests: XCTestCase {
         wait { holder.hasQuote != nil }
         holder.html = reply
         holder.shown = true                // in the same turn as the new document
-        settle(); settle()
+        wait({ self.text(web).contains("old line") }, seconds: 10)
         let shown = text(web)
         XCTAssertTrue(shown.contains("old line"), "a toggle made during a load was lost")
         withExtendedLifetime(window) {}
@@ -139,7 +150,7 @@ final class EmailQuoteFoldViewTests: XCTestCase {
     func testTheSignaturePreviewHasNoToggle() throws {
         let holder = Holder(reply)
         let (window, web) = try host(holder, folds: false)
-        settle(); settle()
+        settle(web)
         let shown = text(web)
         XCTAssertTrue(shown.contains("old line"), "a view that does not fold folded")
         XCTAssertNil(holder.hasQuote)

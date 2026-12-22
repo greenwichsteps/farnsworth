@@ -64,8 +64,15 @@ public struct MutationFlusher: Sendable {
     /// reports, and the callback form would buy an accurate account of a mailbox whose database has
     /// stopped working. `@discardableResult` for the tests that assert only on the queue; both real
     /// callers, the app's `LiveFlush` and the CLI, read it.
+    ///
+    /// One batch for the queue's ledger (`MailStore.queueBatch`): the entries it removes are saved to
+    /// the keychain once, at the end, not once each.
     @discardableResult
     public func flush(now: Date = Date()) async throws -> [RejectedMutation] {
+        try await store.queueBatch { try await flushQueue(now: now) }
+    }
+
+    private func flushQueue(now: Date) async throws -> [RejectedMutation] {
         var rejected: [RejectedMutation] = []
         let queue = try await store.pendingMutations(accountId: accountId)
         // Messages with an entry still queued after this pass looked at it: one skipped inside its

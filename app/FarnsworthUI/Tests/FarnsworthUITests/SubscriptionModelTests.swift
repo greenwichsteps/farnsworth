@@ -194,7 +194,7 @@ final class SubscriptionModelTests: XCTestCase {
     }
 
     private func until(_ condition: () -> Bool) async throws {
-        let end = ContinuousClock.now + .seconds(2)
+        let end = ContinuousClock.now + .seconds(10)
         while !condition(), ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertTrue(condition())
     }

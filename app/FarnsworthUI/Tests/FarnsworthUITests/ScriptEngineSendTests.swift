@@ -275,7 +275,7 @@ final class ScriptEngineSendTests: XCTestCase {
         let offer = try XCTUnwrap(c.statusAction, "no Undo Send offer")
         XCTAssertEqual(offer.title, "Undo Send")
         offer.run()
-        for _ in 0..<200 where ob.undone.isEmpty { await Task.yield() }
+        for _ in 0..<1000 where ob.undone.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(ob.undone, ["entry-1"])
         c.undoSendTask?.cancel()
     }
@@ -673,7 +673,7 @@ final class ScriptEngineSendTests: XCTestCase {
         let offer = try XCTUnwrap(c.statusAction)
         XCTAssertEqual(offer.title, "Undo Send")
         offer.run()
-        for _ in 0..<200 where ob.undone.isEmpty { await Task.yield() }
+        for _ in 0..<1000 where ob.undone.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(ob.undone, ["entry-2"])
         c.undoSendTask?.cancel()
     }

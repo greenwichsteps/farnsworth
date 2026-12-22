@@ -197,17 +197,31 @@ final class SearchTests: XCTestCase {
         XCTAssertEqual(c.list.rows.map(\.id), mailboxRows, "a failed search must not look like zero results")
     }
 
-    /// A search whose network/index call is slow enough to be overtaken by the next keystroke.
+    /// A search whose network/index call is overtaken by the next action. A HELD query parks until the test
+    /// releases it, and `arrived` says it reached the network: the tests order their steps with these, not
+    /// with an 80 ms delay and a 10 ms sleep, which a slow CI runner could reorder.
     actor SlowSearch: Searching {
-        private var delays: [String: Duration] = [:]
+        private var held: Set<String> = []
         private var results: [String: [String]] = [:]
-        func configure(query: String, delay: Duration, result: [String]) {
-            delays[query] = delay; results[query] = result
+        private var parked: [CheckedContinuation<Void, Never>] = []
+        private(set) var arrived: Set<String> = []
+        func configure(query: String, held: Bool, result: [String]) {
+            if held { self.held.insert(query) }
+            results[query] = result
         }
+        func release() { held = []; parked.forEach { $0.resume() }; parked = [] }
         func search(_ query: String, localOnly: Bool, accounts: Set<String>) async throws -> SearchOutcome {
-            if let d = delays[query] { try? await Task.sleep(for: d) }
+            arrived.insert(query)
+            if held.contains(query) { await withCheckedContinuation { parked.append($0) } }
             return SearchOutcome(messages: (results[query] ?? []).map { MessageRef(accountId: Account.migratedID, id: $0) })
         }
+    }
+
+    /// Polls for up to 10 s until the query reached the search.
+    private func waitUntilArrived(_ search: SlowSearch, _ query: String) async throws {
+        for _ in 0..<1000 where await !search.arrived.contains(query) { try await Task.sleep(for: .milliseconds(10)) }
+        let arrived = await search.arrived.contains(query)
+        XCTAssertTrue(arrived, "'\(query)' never reached the search")
     }
 
     func testAStaleKeystrokeDoesNotOverwriteNewerResults() async throws {
@@ -216,15 +230,16 @@ final class SearchTests: XCTestCase {
         // prefix the user has already typed past.
         let s = try await store()
         let search = SlowSearch()
-        await search.configure(query: "inv", delay: .milliseconds(80), result: ["m1", "m2"])
-        await search.configure(query: "invoice", delay: .zero, result: ["m1"])
+        await search.configure(query: "inv", held: true, result: ["m1", "m2"])
+        await search.configure(query: "invoice", held: false, result: ["m1"])
         let c = MailboxCoordinator(store: s, search: search)
         await c.start()
 
-        async let slow: Void = c.searchAsYouType("inv")
-        try? await Task.sleep(for: .milliseconds(10))
-        async let fast: Void = c.searchAsYouType("invoice")
-        _ = await (slow, fast)
+        let slow = Task { await c.searchAsYouType("inv") }
+        try await waitUntilArrived(search, "inv")   // "inv" is on the wire
+        await c.searchAsYouType("invoice")            // "invoice" lands first
+        await search.release()                        // then the stale "inv" answers
+        await slow.value
 
         XCTAssertEqual(c.list.rows.map(\.id), [.thread("t1")], "the stale 'inv' result overwrote 'invoice'")
     }
@@ -384,15 +399,16 @@ final class SearchTests: XCTestCase {
         // search then switched search mode ON against a field the user had already emptied.
         let s = try await store()
         let search = SlowSearch()
-        await search.configure(query: "slow", delay: .milliseconds(80), result: ["m1"])
+        await search.configure(query: "slow", held: true, result: ["m1"])
         let c = MailboxCoordinator(store: s, search: search)
         await c.start()
         let mailboxRows = c.list.rows.map(\.id)
 
-        async let running: Void = c.submitSearch("slow")
-        try? await Task.sleep(for: .milliseconds(10))
+        let running = Task { await c.submitSearch("slow") }
+        try await waitUntilArrived(search, "slow")
         await c.clearSearch()
-        _ = await running
+        await search.release()
+        await running.value
 
         XCTAssertFalse(c.isSearching, "a cleared search came back when the request landed")
         XCTAssertEqual(c.list.rows.map(\.id), mailboxRows)
@@ -401,15 +417,16 @@ final class SearchTests: XCTestCase {
     func testPickingAMailboxSupersedesASearchStillOnTheWire() async throws {
         let s = try await store()
         let search = SlowSearch()
-        await search.configure(query: "slow", delay: .milliseconds(80), result: ["m1"])
+        await search.configure(query: "slow", held: true, result: ["m1"])
         let c = MailboxCoordinator(store: s, search: search)
         await c.start()
         let mailboxRows = c.list.rows.map(\.id)
 
-        async let running: Void = c.submitSearch("slow")
-        try? await Task.sleep(for: .milliseconds(10))
+        let running = Task { await c.submitSearch("slow") }
+        try await waitUntilArrived(search, "slow")
         await c.select(item: .systemLabel(id: "INBOX", name: "Inbox"))
-        _ = await running
+        await search.release()
+        await running.value
 
         XCTAssertFalse(c.isSearching, "the mailbox the user picked was replaced by a stale search")
         XCTAssertEqual(c.list.rows.map(\.id), mailboxRows)

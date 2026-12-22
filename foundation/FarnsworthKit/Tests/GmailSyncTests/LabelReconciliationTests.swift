@@ -212,16 +212,14 @@ final class LabelReconciliationTests: XCTestCase {
         let s = try await store(); let a = api(4)
         let e = try await synced(a, s)
         try await s.requestBackfillRefresh(accountId: account)
-        let phases = Phases()
-        let ticks = Phases()
+        // Recorded in the callback itself: a Task per callback could land late, or out of order.
+        let phases = Recorded()
+        let ticks = Recorded()
         _ = try await e.backfillPass(pace: .zero, sleep: noSleep,
-                                     onProgress: { done, total in Task { await ticks.add("\(done)/\(total)") } },
-                                     onUpdating: { updating in Task { await phases.add(updating ? "updating" : "downloading") } })
-        try await Task.sleep(for: .milliseconds(50))
-        let seen = await phases.all
-        XCTAssertEqual(seen, ["updating", "downloading"])
-        let progress = await ticks.all
-        XCTAssertFalse(progress.isEmpty)
+                                     onProgress: { done, total in ticks.add("\(done)/\(total)") },
+                                     onUpdating: { updating in phases.add(updating ? "updating" : "downloading") })
+        XCTAssertEqual(phases.all, ["updating", "downloading"])
+        XCTAssertFalse(ticks.all.isEmpty)
     }
 
     /// What the 404 is logged with: how long since the cursor last moved, which the store now keeps
@@ -260,4 +258,12 @@ final class LabelReconciliationTests: XCTestCase {
 actor Phases {
     private(set) var all: [String] = []
     func add(_ s: String) { all.append(s) }
+}
+
+/// Records synchronously, from any thread, in call order.
+final class Recorded: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+    func add(_ s: String) { lock.withLock { items.append(s) } }
+    var all: [String] { lock.withLock { items } }
 }

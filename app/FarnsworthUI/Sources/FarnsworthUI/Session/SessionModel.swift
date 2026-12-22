@@ -88,9 +88,11 @@ public final class SessionModel {
                 contacts: any ContactsRefreshing = NoContactsRefresh(),
                 accounts: any AccountManaging = NoAccountManagement(),
                 filters: any FilterManaging = NoFilterManaging(),
-                pushHandoff: PushHandoff = .none) {
+                pushHandoff: PushHandoff = .none,
+                spotlightUsage: any SpotlightUsageRecording = NoSpotlightUsage()) {
         self.store = store; self.auth = auth; self.sync = sync; self.flush = flush; self.outbox = outbox
         self.pushHandoff = pushHandoff
+        self.spotlightUsage = spotlightUsage
         self.bodyFetch = bodyFetch
         self.search = search
         self.notifications = notifications
@@ -103,6 +105,9 @@ public final class SessionModel {
 
     /// The notification extension's cursors and bannered ids, handed to the coordinator (GRE-284 step 3).
     private let pushHandoff: PushHandoff
+
+    /// Where opened mail is reported to Spotlight, handed to the coordinator (GRE-784).
+    private let spotlightUsage: any SpotlightUsageRecording
 
     /// Gmail's filters, handed to the coordinator for Block and Unblock (GRE-577).
     private let filters: any FilterManaging
@@ -398,7 +403,8 @@ public final class SessionModel {
                                              // GRE-574: the one-click POST and the sender's page.
                                              oneClick: LiveOneClickUnsubscriber(),
                                              openURL: { NSWorkspace.shared.open($0) },
-                                             pushHandoff: pushHandoff)
+                                             pushHandoff: pushHandoff,
+                                             spotlightUsage: spotlightUsage)
         if let setupOpenInSettings { coordinator.accountSetupInSettings(setupOpenInSettings) }
         // `.ready` as soon as the first mailbox is listed, so the window does not wait for the unread
         // counts, which `start()` reads after it (overnight perf P5). Once only: the fallback below

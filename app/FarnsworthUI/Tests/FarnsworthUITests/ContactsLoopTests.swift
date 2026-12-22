@@ -96,10 +96,10 @@ final class ContactsLoopTests: XCTestCase {
                             macEnabled: { macOn }, center: center, holdsContactStore: false)
     }
 
-    /// Runs the loop until `until` holds (2 s deadline), then cancels it and waits for it to end.
+    /// Runs the loop until `until` holds (10 s deadline), then cancels it and waits for it to end.
     private func run(_ loop: ContactsLoop, until: @escaping () async -> Bool) async {
         let task = Task { await loop.run() }
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await !until() && Date() < deadline { try? await Task.sleep(for: .milliseconds(1)) }
         task.cancel()
         _ = await task.value
@@ -277,7 +277,7 @@ final class ContactsLoopTests: XCTestCase {
         let r = Refresher(store: s); let sleeps = Sleeps()
         let l = loop(s, r, photos: p, sleeps: sleeps)
         let task = Task { await l.run() }
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await sleeps.all.isEmpty && Date() < deadline { try? await Task.sleep(for: .milliseconds(1)) }
         await p.load("bob@x.com"); await p.load("ann@x.com")
         XCTAssertNotNil(p.images["bob@x.com"], "the fixture must draw b's photo")
@@ -299,7 +299,7 @@ final class ContactsLoopTests: XCTestCase {
         let p = photos(s); let sleeps = Sleeps()
         let l = loop(s, Refresher(store: s), photos: p, sleeps: sleeps)
         let task = Task { await l.run() }
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await sleeps.all.isEmpty && Date() < deadline { try? await Task.sleep(for: .milliseconds(1)) }
         l.wake()
         while await sleeps.all.count < 2 && Date() < deadline { try? await Task.sleep(for: .milliseconds(1)) }
@@ -325,7 +325,7 @@ final class ContactsLoopTests: XCTestCase {
                              center: NotificationCenter(), holdsContactStore: false)
         let ended = expectation(description: "run returned")
         let task = Task { await l.run(); ended.fulfill() }
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await sleeps.all.isEmpty && Date() < deadline { try? await Task.sleep(for: .milliseconds(1)) }
         task.cancel()
         await fulfillment(of: [ended], timeout: 2)
@@ -359,14 +359,14 @@ final class ContactsLoopTests: XCTestCase {
             let l = ContactsLoop(store: s, refresher: Refresher(store: s), photos: p,
                                  sleep: { _ in try await Task.sleep(for: .seconds(3600)) },
                                  now: { Date() }, signInExpired: { _ in false }, macEnabled: { macOn },
-                                 center: center, macDebounce: 0.05, holdsContactStore: false)
+                                 center: center, macDebounce: 0.3, holdsContactStore: false)   // 0.05 split a burst on a slow runner
             let task = Task { await l.run() }
-            let deadline = Date().addingTimeInterval(2)
+            let deadline = Date().addingTimeInterval(10)
             while p.publishCount < 1 && Date() < deadline { try? await Task.sleep(for: .milliseconds(1)) }
             for _ in 0..<3 { center.post(name: name, object: nil) }
             while p.publishCount < reloads && Date() < deadline { try? await Task.sleep(for: .milliseconds(1)) }
             // Long enough for a second debounce to have fired, had the burst made two.
-            try? await Task.sleep(for: .milliseconds(200))
+            try? await Task.sleep(for: .milliseconds(700))
             task.cancel(); _ = await task.value
             XCTAssertEqual(p.publishCount, reloads, "\(name.rawValue) macOn=\(macOn)")
         }
@@ -380,7 +380,7 @@ final class ContactsLoopTests: XCTestCase {
         let r = Refresher(store: s); let sleeps = Sleeps()
         let l = loop(s, r, photos: nil, sleeps: sleeps)
         let task = Task { await l.run() }
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await sleeps.all.isEmpty && Date() < deadline { try? await Task.sleep(for: .milliseconds(1)) }
         try await s.upsertAccount(Account(id: "b", email: "b@x.com", sortIndex: 1,
                                           enabledServices: "contacts", grantedScopes: granted))
@@ -402,7 +402,7 @@ final class ContactsLoopTests: XCTestCase {
                              now: { self.t0 }, signInExpired: { _ in false }, macEnabled: { false },
                              center: NotificationCenter(), holdsContactStore: false)
         let task = Task { await l.run() }
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await r.calls.isEmpty && Date() < deadline { try? await Task.sleep(for: .milliseconds(1)) }
         l.wake()
         try? await Task.sleep(for: .milliseconds(50))
@@ -439,7 +439,7 @@ final class ContactsLoopTests: XCTestCase {
                              now: { self.t0 }, signInExpired: { _ in false }, macEnabled: { false },
                              center: NotificationCenter(), holdsContactStore: false)
         let task = Task { await l.run() }
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await r.calls.isEmpty && Date() < deadline { try? await Task.sleep(for: .milliseconds(1)) }
         // In a task, so a broken guard (a second refresh, held at the gate) fails rather than hangs.
         let switched = Task { await l.contactsSwitched(accountId: "a", on: true) }

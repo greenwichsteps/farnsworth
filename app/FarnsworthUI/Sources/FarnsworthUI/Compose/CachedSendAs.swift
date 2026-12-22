@@ -46,6 +46,9 @@ public actor CachedSendAs: SendAsListing {
         await warm(accountIds: accountIds.filter { remembered[$0] == nil })
     }
 
+    /// For tests: a read of the account is on the wire, so a test can wait for a refresh behind to land.
+    func isReading(_ accountId: String) -> Bool { inFlight[accountId] != nil }
+
     private func refreshBehind(_ accountId: String) {
         guard inFlight[accountId] == nil else { return }
         Task { _ = try? await self.read(accountId) }

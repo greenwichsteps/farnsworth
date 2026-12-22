@@ -422,7 +422,7 @@ final class FocusPauseCoordinatorTests: XCTestCase {
 
     /// Waits for `expected`, then gives any stray banner the same time to show up.
     private func posted(_ spy: N.Spy, containing expected: String) async -> [String] {
-        for _ in 0..<200 {
+        for _ in 0..<2000 {
             if await spy.posted().contains(where: { $0.messageID == expected }) { break }
             try? await Task.sleep(for: .milliseconds(5))
         }

@@ -74,11 +74,21 @@ extension MailStore {
     /// once a caller scopes `outboxCount` by account they stop being counted too, dead AND invisible.
     /// Do not delete this line as redundant with the cascade above; it is the only thing removing
     /// these rows at all.
+    ///
+    /// Every queued row of the account leaves the queue's ledger after the commit, found by the
+    /// account the ledger recorded for it (`QueueLedgerRow`), not by rows read from the database,
+    /// so a row a program hid before the removal and puts back after is refused.
+    ///
+    /// The revocation is STORED first (`QueueSigner.revokeDurably`, third review 2026-12-21): if it
+    /// cannot be, or another copy wrote the ledger, this throws and nothing is removed.
     public func removeAccount(id: String) async throws {
+        try queueSigner.revokeDurably([], scope: (accountId: id, messageIds: nil))
         try await dbWriter.write { db in
             try db.execute(sql: "DELETE FROM send_outbox WHERE accountId = ?", arguments: [id])
             _ = try Account.deleteOne(db, key: id)
         }
+        queueSigner.revoke(accountId: id)
+        queueSigner.persistSoon()
     }
 
     /// Why `resetLocalCopy` refused: this many changes made on this Mac have not reached Gmail yet
@@ -117,8 +127,10 @@ extension MailStore {
                      + (SELECT COUNT(*) FROM send_outbox WHERE accountId = ?)
                 """, arguments: [accountId, accountId]) ?? 0
             guard queued == 0 else {
-                let failed = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM send_outbox WHERE accountId = ? AND status = 'failed'",
-                                              arguments: [accountId]) ?? 0
+                // A send that waits for the user's OK (`QueueSigner`) does not go on its own either.
+                let signer = self.queueSigner
+                let failed = try OutboxEntry.filter(Column("accountId") == accountId).fetchAll(db)
+                    .count { $0.status == "failed" || !signer.accepts($0) }
                 throw LocalCopyHasUnsentChanges(count: queued, failedSends: failed)
             }
             for table in ["message_label", "inline_image", "attachment", "message_body", "draft",

@@ -420,7 +420,7 @@ final class SyncTickRefreshTests: XCTestCase {
                                              MessageLabel(messageId: "late", labelId: "UNREAD")])
         }
         await r.c.syncNow(reconcilingLabels: false)
-        for _ in 0..<200 where r.spy.alerts.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<2000 where r.spy.alerts.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(r.spy.alerts.map(\.messageID), ["late"])
     }
 

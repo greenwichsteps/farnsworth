@@ -39,7 +39,7 @@ final class ReadingPaneTimingProbeTests: XCTestCase {
         guard let path = ProcessInfo.processInfo.environment["FARNSWORTH_TIMING_STORE"] else {
             throw XCTSkip("set FARNSWORTH_TIMING_STORE to a COPY of a real mail.sqlite")
         }
-        let store = try MailStore.onDisk(at: URL(fileURLWithPath: path))
+        let store = try MailStore.onDisk(at: URL(fileURLWithPath: path), queue: .ephemeral())
         let accounts = Set(try await store.accounts().map(\.id))
         let threads = try await store.threadSummaries(inLabel: "INBOX", accounts: accounts, limit: 30)
         XCTAssertFalse(threads.isEmpty)

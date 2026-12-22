@@ -26,7 +26,7 @@ final class IntegrationTests: XCTestCase {
     func testWALPoolHandlesConcurrentAccess() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("mailstore-\(UUID().uuidString).sqlite")
         defer { try? FileManager.default.removeItem(at: url) }
-        let store = try MailStore.onDisk(at: url)
+        let store = try MailStore.onDisk(at: url, queue: .ephemeral())
         try await store.upsertLabels([Label(id: "INBOX", name: "Inbox", type: "system")])
 
         // Concurrent write + read against the WAL pool must both complete without error.

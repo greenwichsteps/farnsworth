@@ -20,6 +20,9 @@ final class MailboxKeyRouter {
     private var monitor: Any?
     /// Edit > Undo, as ⌘Z sends it. A seam because a headless window has no responder chain to send to.
     var undo: () -> Void = { NSApp.sendAction(Selector(("undo:")), to: nil, from: nil) }
+    /// The command a key last started, kept so a test can await it rather than sleep (a fixed wait failed
+    /// on a slow CI runner). Nothing in the app reads it.
+    private(set) var lastCommand: Task<Void, Never>?
 
     init(coordinator: MailboxCoordinator, window: NSWindow) {
         self.coordinator = coordinator
@@ -76,12 +79,12 @@ final class MailboxKeyRouter {
             if let table = kind == .list ? responder as? NSTableView : listTable, table.window === window {
                 table.keyDown(with: Self.arrow(step > 0 ? .down : .up, like: event))
             } else {
-                Task { _ = await coordinator.selectAdjacent(step) }
+                lastCommand = Task { _ = await coordinator.selectAdjacent(step) }
             }
         case .undo:
             undo()
         default:
-            if let command = coordinator.keyCommand(action) { Task { await command() } }
+            if let command = coordinator.keyCommand(action) { lastCommand = Task { await command() } }
         }
         return nil
     }

@@ -102,25 +102,50 @@ final class SyncTrafficTests: XCTestCase {
         func add(_ e: String) { events.append(e) }
     }
 
+    /// Opened once by the test; every wait before that parks, every wait after returns at once. The tests
+    /// below order their steps with these, never with a sleep: a sleep is a guess about the machine's
+    /// speed, and GitHub's macOS 26 runner guessed wrong (build 6's public CI).
+    private actor Gate {
+        private var isOpen = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        func wait() async {
+            if isOpen { return }
+            await withCheckedContinuation { waiters.append($0) }
+        }
+        func open() { isOpen = true; waiters.forEach { $0.resume() }; waiters = [] }
+    }
+
+    /// Polls for up to 10 s; returns whether the condition came true. Fast when it does.
+    private func eventually(_ condition: () async -> Bool) async -> Bool {
+        for _ in 0..<1000 {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return false
+    }
+
     /// Opening an email (or any request not the backfill's) waits only for the backfill's request in
     /// flight, and the backfill's next request waits for it.
     func testAnyOtherRequestGoesBeforeTheBackfillsNext() async throws {
         let t = SyncTraffic(tick: .milliseconds(2))
         let order = Order()
+        let started = Gate(), release = Gate()
         let backfill = Task {
             try await SyncTraffic.$backfillAccount.withValue("a") {
                 try await t.request(account: "a") {
-                    await order.add("backfill 1 start"); try await Task.sleep(for: .milliseconds(40)); await order.add("backfill 1 end")
+                    await order.add("backfill 1 start"); await started.open(); await release.wait()
+                    await order.add("backfill 1 end")
                 }
                 try await t.request(account: "a") { await order.add("backfill 2") }
             }
         }
-        try await Task.sleep(for: .milliseconds(10))
+        await started.wait()   // the backfill holds the lane
         let open = Task {
-            try await t.request(account: "a") {
-                await order.add("open start"); try await Task.sleep(for: .milliseconds(40)); await order.add("open end")
-            }
+            try await t.request(account: "a") { await order.add("open start"); await order.add("open end") }
         }
+        let queued = await eventually { await t.aheadOfBackfill("a") == 1 }
+        XCTAssertTrue(queued, "the open never queued behind the backfill")
+        await release.open()
         _ = try await backfill.value; _ = try await open.value
         let events = await order.events
         XCTAssertEqual(events, ["backfill 1 start", "backfill 1 end", "open start", "open end", "backfill 2"])
@@ -133,15 +158,24 @@ final class SyncTrafficTests: XCTestCase {
     func testTheLaneIsPerAccountAndNilIsNotPaced() async throws {
         let t = SyncTraffic(tick: .milliseconds(2))
         let order = Order()
+        let started = Gate(), release = Gate()
         let backfill = Task {
             try await SyncTraffic.$backfillAccount.withValue("a") {
-                try await t.request(account: "a") { try await Task.sleep(for: .milliseconds(60)); await order.add("backfill a") }
+                try await t.request(account: "a") {
+                    await started.open(); await release.wait(); await order.add("backfill a")
+                }
             }
         }
-        try await Task.sleep(for: .milliseconds(10))
-        try await t.request(account: "b") { await order.add("b") }
-        try await t.request(account: nil) { await order.add("none") }
-        _ = try await backfill.value
+        await started.wait()   // account a's backfill is in flight, and stays there until released
+        let others = Task {
+            try await t.request(account: "b") { await order.add("b") }
+            try await t.request(account: nil) { await order.add("none") }
+        }
+        // Held by a's backfill (the bug), they would never finish: wait a bounded time, then let it go.
+        let ranFirst = await eventually { await order.events.count == 2 }
+        XCTAssertTrue(ranFirst, "account b or the unpaced client waited on account a's backfill")
+        await release.open()
+        _ = try await backfill.value; _ = try await others.value
         let events = await order.events
         XCTAssertEqual(events, ["b", "none", "backfill a"])
     }
@@ -179,17 +213,17 @@ final class SyncTrafficTests: XCTestCase {
     /// everything else goes at once.
     func testARefusalHoldsTheBackfillButNothingElse() async throws {
         let t = SyncTraffic(tick: .milliseconds(5))
-        await t.refused("a", first: .milliseconds(120))
+        await t.refused("a", first: .seconds(1))
         let clock = ContinuousClock()
         let started = clock.now
         try await t.request(account: "a") {}
         let foregroundWait = clock.now - started
-        XCTAssertLessThan(foregroundWait, .milliseconds(60), "a foreground request waited on the cooldown")
+        XCTAssertLessThan(foregroundWait, .milliseconds(500), "a foreground request waited on the cooldown")
         try await SyncTraffic.$backfillAccount.withValue("a") { try await t.request(account: "a") {} }
-        XCTAssertGreaterThanOrEqual(clock.now - started, .milliseconds(110), "the backfill went during the cooldown")
+        XCTAssertGreaterThanOrEqual(clock.now - started, .milliseconds(950), "the backfill went during the cooldown")
         let other = clock.now
         try await SyncTraffic.$backfillAccount.withValue("b") { try await t.request(account: "b") {} }
-        XCTAssertLessThan(clock.now - other, .milliseconds(60), "another account's backfill was held")
+        XCTAssertLessThan(clock.now - other, .milliseconds(500), "another account's backfill was held")
     }
 
     /// A refusal while a cooldown runs, or soon after, doubles it, up to `maxCooldown`; a refusal long
@@ -212,16 +246,16 @@ final class SyncTrafficTests: XCTestCase {
 
     /// The backfill's requests are spaced, so a relaunch's listing does not go out back to back.
     func testBackfillRequestsAreSpaced() async throws {
-        let t = SyncTraffic(tick: .milliseconds(2), backgroundSpacing: .milliseconds(40))
+        let t = SyncTraffic(tick: .milliseconds(2), backgroundSpacing: .milliseconds(300))
         let clock = ContinuousClock()
         let started = clock.now
         try await SyncTraffic.$backfillAccount.withValue("a") {
             for _ in 0..<4 { try await t.request(account: "a") {} }
         }
-        XCTAssertGreaterThanOrEqual(clock.now - started, .milliseconds(115), "four backfill requests were not spaced")
+        XCTAssertGreaterThanOrEqual(clock.now - started, .milliseconds(890), "four backfill requests were not spaced")
         let other = clock.now
         for _ in 0..<4 { try await t.request(account: "a") {} }
-        XCTAssertLessThan(clock.now - other, .milliseconds(60), "other requests were spaced too")
+        XCTAssertLessThan(clock.now - other, .milliseconds(600), "other requests were spaced too")
     }
 
     /// Review L1 (2026-11-11): a cancelled check stops waiting at once instead of spinning until the
@@ -234,7 +268,7 @@ final class SyncTrafficTests: XCTestCase {
         let started = ContinuousClock.now
         check.cancel()
         await check.value
-        XCTAssertLessThan(ContinuousClock.now - started, .milliseconds(200), "the cancelled check kept waiting")
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(2), "the cancelled check kept waiting")
         await t.leaveBackground("a")
         let entered = Flag()
         let next = Task { try await t.enterBackground("a"); await entered.set() }

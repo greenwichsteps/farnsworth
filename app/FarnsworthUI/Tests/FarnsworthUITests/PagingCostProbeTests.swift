@@ -11,7 +11,7 @@ final class PagingCostProbeTests: XCTestCase {
         guard let path = ProcessInfo.processInfo.environment["FARNSWORTH_TIMING_STORE"] else {
             throw XCTSkip("set FARNSWORTH_TIMING_STORE to a COPY of a real mail.sqlite")
         }
-        let store = try MailStore.onDisk(at: URL(fileURLWithPath: path))
+        let store = try MailStore.onDisk(at: URL(fileURLWithPath: path), queue: .ephemeral())
         let accounts = Set(try await store.accounts().map(\.id))
         var lines: [String] = []
         func time(_ name: String, _ body: () async throws -> Int) async rethrows {

@@ -24,7 +24,25 @@ final class InMemorySecretStore: SecretStore, @unchecked Sendable {
         set { lock.withLock { _failsReads = newValue } }
     }
 
-    func get(_ account: String) -> String? { lock.withLock { _failsReads ? nil : items[account] } }
+    private var _isLocked = false
+    private var _sealed: Set<String> = []
+
+    /// When true, the store answers as a locked Mac's data-protection keychain does with some items
+    /// written WhenUnlocked (`sealedWhileLocked`): those cannot be read, a search over everything
+    /// fails (nil), and `listReadable` lists the rest as incomplete.
+    var isLocked: Bool {
+        get { lock.withLock { _isLocked } }
+        set { lock.withLock { _isLocked = newValue } }
+    }
+
+    var sealedWhileLocked: Set<String> {
+        get { lock.withLock { _sealed } }
+        set { lock.withLock { _sealed = newValue } }
+    }
+
+    func get(_ account: String) -> String? {
+        lock.withLock { _failsReads || (_isLocked && _sealed.contains(account)) ? nil : items[account] }
+    }
 
     @discardableResult
     func set(_ value: String, account: String) -> Bool {
@@ -38,7 +56,15 @@ final class InMemorySecretStore: SecretStore, @unchecked Sendable {
     func delete(_ account: String) { lock.withLock { _ = items.removeValue(forKey: account) } }
 
     func listAccounts(withPrefix prefix: String) -> [String]? {
-        lock.withLock { _failsReads ? nil : items.keys.filter { $0.hasPrefix(prefix) }.sorted() }
+        lock.withLock { _failsReads || _isLocked ? nil : items.keys.filter { $0.hasPrefix(prefix) }.sorted() }
+    }
+
+    func listReadable(withPrefix prefix: String) -> ReadableListing? {
+        lock.withLock {
+            guard !_failsReads else { return nil }
+            let names = items.keys.filter { $0.hasPrefix(prefix) && !(_isLocked && _sealed.contains($0)) }.sorted()
+            return ReadableListing(names: names, complete: !_isLocked)
+        }
     }
 }
 
@@ -262,4 +288,28 @@ private final class ReadBackLiesStore: SecretStore {
     func set(_ value: String, account: String) -> Bool { true }
     func delete(_ account: String) {}
     func listAccounts(withPrefix prefix: String) -> [String]? { [] }
+}
+
+
+/// Security review of 51a7d6ec, 2: a build that HAS the keychain group never puts a token in the login
+/// keychain, which every older build reads; only a build without the group (an outside build) does.
+final class LoginFallbackTests: XCTestCase {
+    private final class EntitledFailingStore: ProbingSecretStore, @unchecked Sendable {
+        func get(_ account: String) -> String? { nil }
+        func set(_ value: String, account: String) -> Bool { false }
+        func delete(_ account: String) {}
+        func listAccounts(withPrefix prefix: String) -> [String]? { [] }
+        func probe(_ account: String) -> KeychainStore.Probe { .other }
+    }
+
+    private var saved: (shared: any SecretStore, login: any SecretStore)!
+    override func setUp() { saved = Keychain.stores }
+    override func tearDown() { Keychain.stores = saved }
+
+    func testAnEntitledBuildDoesNotFallBackToTheLoginKeychain() {
+        let login = InMemorySecretStore()
+        Keychain.stores = (shared: EntitledFailingStore(), login: login)
+        Keychain.set("tok", account: "refresh_token_compose")
+        XCTAssertNil(login.get("refresh_token_compose"))
+    }
 }

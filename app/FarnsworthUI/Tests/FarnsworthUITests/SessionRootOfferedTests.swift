@@ -81,7 +81,7 @@ final class SessionRootOfferedTests: XCTestCase {
                                    flush: NoFlush())
         await session.start()
         let signing = Task { await session.signIn(services: Set(GoogleService.allCases), client: nil) }
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while !session.signsInThroughOurs && Date() < deadline { try? await Task.sleep(for: .milliseconds(1)) }
         guard case .signingIn = session.phase else { return XCTFail("expected signingIn, got \(session.phase)") }
 
