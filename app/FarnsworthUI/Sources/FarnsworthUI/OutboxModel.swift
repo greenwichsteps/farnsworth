@@ -16,9 +16,20 @@ public final class OutboxModel {
     /// default would let this pane silently disagree with the sidebar's scoped Outbox badge again.
     public func load(accounts: Set<String>) async { entries = await outbox.entries(accounts: accounts) }
 
+    /// Called after every action this pane takes (Retry, Cancel, Open Draft, Discard), once its own
+    /// list has reloaded: the coordinator reloads the sidebar here, so the Outbox count moves with the
+    /// row (live, 2026-12-21: it lagged a Discard by up to 20 s, until the next periodic reload).
+    public var onChange: (@MainActor () async -> Void)?
+
+    /// The reload after an action: this pane's list, then whoever else shows the Outbox.
+    private func reload(accounts: Set<String>) async {
+        await load(accounts: accounts)
+        await onChange?()
+    }
+
     public func retry(id: String, accounts: Set<String>) async {
         await outbox.retry(id: id)
-        await load(accounts: accounts)
+        await reload(accounts: accounts)
     }
 
     public func cancel(id: String, accounts: Set<String>) async {
@@ -31,7 +42,7 @@ public final class OutboxModel {
         case .tooLate: notice = Self.cancelTooLate
         case .refused(let anotherCopy): notice = anotherCopy ? Self.cancelRefusedAnotherCopy : Self.cancelRefused
         }
-        await load(accounts: accounts)
+        await reload(accounts: accounts)
     }
 
     /// Rows that wait for the user's OK whose draft Gmail no longer has: they offer only Discard.
@@ -50,11 +61,11 @@ public final class OutboxModel {
             // from compose would send it twice.
             guard await outbox.discard(id: id) else {
                 notice = Self.discardNotFinal
-                await load(accounts: accounts)
+                await reload(accounts: accounts)
                 return
             }
             compose(messageID, accountId)
-            await load(accounts: accounts)
+            await reload(accounts: accounts)
         case .gone:
             goneDrafts.insert(id)
         case .unavailable:
@@ -72,7 +83,7 @@ public final class OutboxModel {
         } else {
             notice = Self.discardNotFinal
         }
-        await load(accounts: accounts)
+        await reload(accounts: accounts)
     }
 
     /// The state of a row that failed the queue's check (fix round 2026-12-20: fail visible).

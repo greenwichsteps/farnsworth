@@ -1,12 +1,34 @@
 # Farnsworth
 
-A native Mac app for Gmail. It talks to Gmail directly from your Mac: your mail, labels, filters and drafts
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
+[![macOS 15 or later](https://img.shields.io/badge/macOS-15%2B-black)](#what-it-needs)
+[![CI](https://github.com/greenwichsteps/farnsworth/actions/workflows/ci.yml/badge.svg)](https://github.com/greenwichsteps/farnsworth/actions/workflows/ci.yml)
+
+A native Mac app for Gmail, built on the Gmail API. It talks to Gmail directly from your Mac: your mail, labels, filters and drafts
 stay in Gmail, and a copy is kept on your Mac for speed and search. No Farnsworth server sits between you and
 your mail.
 
-## Two ways to run it
+**[Download for Mac](https://farnsworthsteps.com/download)** · [Website](https://farnsworthsteps.com) ·
+[Set up the free edition](https://farnsworthsteps.com/setup/)
 
-The same app either way.
+![Farnsworth's inbox with two accounts, each marked by its own color, and a conversation open](.github/screenshots/inbox.png)
+
+## What it does
+
+- **Built on the Gmail API, not IMAP.** Labels stay labels instead of folders, and inbox categories,
+  server-side filters, aliases and the vacation responder work as they do in Gmail. It all lives in Gmail, so
+  nothing changes when you open Gmail on the web or your phone.
+- **All your Gmail accounts in one window**, with a unified inbox and a color for each account.
+- **Fast local search** that understands Gmail's search operators, and also asks Gmail for older mail.
+- **Works offline**, with undo send, Send and Archive, and Gmail's keyboard shortcuts.
+- **Scripts and AI agents** through Shortcuts, AppleScript and the `farnsworth` command line tool, within
+  limits you set. Farnsworth has no AI features of its own.
+- **Tracking prevention**: remote images, and the tracking pixels hidden among them, stay off until you load
+  them, once or for senders you trust.
+
+![A search of all mail across both accounts, with three results](.github/screenshots/search.png)
+
+## Two ways to run it
 
 - **Free, with your own Google Cloud project.** Download the signed app
   (https://farnsworthsteps.com/download) or build it yourself ([app/BUILDING.md](app/BUILDING.md)). Each Gmail

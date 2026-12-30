@@ -48,8 +48,8 @@ enum ParticipantList {
     /// rendering and not an empty one.
     ///
     /// **Ordinary truncation can therefore eat the marker**, and that is accepted rather than
-    /// overlooked. A first participant whose name alone overflows the column (`Lydia from Claude
-    /// Code`) leaves no room for `, …, Draft`, so the row shows a truncated name and no marker at
+    /// overlooked. A first participant whose name alone overflows the column (a long sender
+    /// name) leaves no room for `, …, Draft`, so the row shows a truncated name and no marker at
     /// all — which reads as a contradiction of "names give way before markers" one line above. It
     /// was put to the founder on 2026-09-21, live, against that exact row, with the alternative
     /// spelled out: render the names as a truncating element and the marker as a separate one that

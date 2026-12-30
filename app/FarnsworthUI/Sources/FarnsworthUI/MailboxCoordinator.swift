@@ -736,6 +736,9 @@ public final class MailboxCoordinator {
         // Canonicalises the seed (dedup + order) through the same path every later change goes
         // through, now that every stored property is initialised and `self` can be used.
         recomputeSyncFailures()
+        // The sidebar's Outbox count follows the pane's actions at once, through the same reload
+        // every other sidebar change takes (live, 2026-12-21: it lagged a Discard by up to 20 s).
+        outboxList.onChange = { [weak self] in await self?.loadSidebar() }
     }
 
     /// The union of the five failure slots, deduplicated by account id, and the ONE place that writes
