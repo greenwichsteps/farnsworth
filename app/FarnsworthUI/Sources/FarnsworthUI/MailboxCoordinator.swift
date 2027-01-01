@@ -128,6 +128,10 @@ public final class MailboxCoordinator {
         // Here, so none of this property's many writers can forget it.
         didSet {
             if selectedTargets != oldValue { selectionChangedForUnsubscribe() }
+            // Only the rows whose selection changed are told (`selectionFlag(for:)`).
+            for id in selectedTargets.symmetricDifference(oldValue) {
+                selectionFlags[id]?.isSelected = selectedTargets.contains(id)
+            }
             guard !list.carried.isEmpty else { return }
             let before = list.carried.count
             list.carried.formIntersection(selectedTargets)
@@ -136,6 +140,21 @@ public final class MailboxCoordinator {
             if list.carried.count < before { carriedRowReleased = true }
         }
     }
+
+    /// One row's selection, for that row's views to read (open probe, 2026-12-30). Every row used to read
+    /// `selectedTargets`, so moving the selection re-drew every visible row before the open could start;
+    /// a flag changes only when its own row's selection does. Made on first read, and never read through
+    /// `selectedTargets` (its backing store instead), so asking for one tracks nothing but the flag.
+    ///
+    /// Kept for the session, one small object per row shown: a row view holds the flag it read, so one
+    /// dropped while its row is on screen would never change again (the GRE-380 shape).
+    public func selectionFlag(for id: MailTarget) -> RowSelectionFlag {
+        if let flag = selectionFlags[id] { return flag }
+        let flag = RowSelectionFlag(isSelected: _selectedTargets.contains(id))
+        selectionFlags[id] = flag
+        return flag
+    }
+    @ObservationIgnored private var selectionFlags: [MailTarget: RowSelectionFlag] = [:]
 
     /// The ONE selected row, or nil when nothing is selected AND when several are.
     ///
@@ -1267,6 +1286,13 @@ public final class MailboxCoordinator {
         deselectTask?.cancel()   // a real selection cancels a pending (A->B transient) deselect
         selectedTargets = targets
         if targets.count != 1 { reading.clear() }
+        if targets.count == 1, let only = targets.first {
+            OpenProbe.shared.selected(only)
+            // A row next to the open one was built ahead: show it NOW, in the same turn as its
+            // highlight, so the window lays out once rather than twice (open probe, 2026-12-30). Every
+            // caller opens the selection right after, and that open settles what this shows.
+            reading.showPrebuilt(only, accounts: scopedAccounts, showingTrash: isTrashMailbox)
+        }
     }
 
     /// Narrow the list to unread or starred mail (GRE-204).
@@ -1398,13 +1424,19 @@ public final class MailboxCoordinator {
     private(set) var lastSpotlightUsage: Task<Void, Never>?
 
     public func loadOpened(_ target: MailTarget) async {
+        OpenProbe.shared.step("task", target)   // timing only, off unless asked for (`OpenProbe`)
         // Whatever was waiting to mark the PREVIOUS message read is moot: it was left before its time.
         pendingMarkRead?.cancel()
         pendingMarkRead = nil
         pendingMarkReadTarget = nil
         heldMarkReadTarget = nil
-        prefetchNeighbours(of: target)
-        guard await openInPane(target) else { return }
+        // The neighbours' bodies are fetched once the pane shows this one, not before (open probe,
+        // 2026-12-30): started first, their store reads queued ahead of the open's own. The previous
+        // open's prefetch stops now, whether or not this one gets as far as showing.
+        bodyPrefetch?.cancel()
+        bodyPrefetch = nil
+        guard await openInPane(target, whenShown: { [weak self] in self?.prefetchNeighbours(of: target) })
+        else { return }
         // GRE-784: Spotlight ranks by use. Off the main path: the pane never waits on Spotlight.
         let usage = spotlightUsage
         lastSpotlightUsage = Task.detached(priority: .utility) { await usage.opened(target) }
@@ -1467,15 +1499,35 @@ public final class MailboxCoordinator {
     /// conversation is on screen at once from the store, headers and everything cached, a body not
     /// stored yet says it is loading, and `fillBodies` renders each in place when its fetch lands. When
     /// nothing needs fetching, which is most opens, this is one load as before.
-    private func openInPane(_ target: MailTarget) async -> Bool {
+    /// `whenShown` runs once the pane holds `target`, before any Gmail fetch: what an open starts in the
+    /// background waits until the conversation the user asked for is on screen.
+    private func openInPane(_ target: MailTarget, whenShown: () -> Void = {}) async -> Bool {
         let openStart = ContinuousClock.now
         let where_ = selection.map(PerfTrace.kind) ?? "none"
         let plan = await bodiesToFetch(for: target)
+        OpenProbe.shared.step("plan", target)
         // A deselect, or another row opened, during those local reads leaves the pane alone.
         guard selectedTarget == target else { return false }
-        await reading.load(target, accounts: scopedAccounts, showingTrash: isTrashMailbox,
-                           loadingBodies: plan.notStored)
+        if reading.isShowingPrebuilt(target) {
+            // Already on screen from the selection: catch it up in place rather than load it again,
+            // which would re-seed what is open and reload every web view.
+            fetchArrivedBodies(await reading.settlePrebuilt())
+        } else {
+            await reading.load(target, accounts: scopedAccounts, showingTrash: isTrashMailbox,
+                               loadingBodies: plan.notStored)
+        }
         let shown = ContinuousClock.now
+        if OpenProbe.shared.enabled {
+            // HTML, or a body still on its way, is drawn by a web view; plain text draws with the pane.
+            let webBody = reading.messages.contains { m in
+                guard reading.expanded.contains(m.id) else { return false }
+                if case .plain = m.body { return false }
+                return true
+            }
+            OpenProbe.shared.shown(target, kind: where_, messages: plan.messageCount,
+                                   fetched: plan.toFetch.count, webBody: webBody)
+        }
+        whenShown()
         var fetchedAt = shown
         if !plan.toFetch.isEmpty, selectedTarget == target {
             await fetchBodies(plan.toFetch, accountId: target.accountId)
@@ -1629,6 +1681,10 @@ public final class MailboxCoordinator {
                 guard !Task.isCancelled else { return }
                 await self.fetchBodies(missing, accountId: neighbour.accountId)
             }
+            // Then the two rows an arrow key reaches, built so they show with their selection.
+            guard !Task.isCancelled, let self else { return }
+            await self.reading.prebuild([below.first, above.first].compactMap { $0 },
+                                        accounts: self.scopedAccounts, showingTrash: self.isTrashMailbox)
         }
     }
 
@@ -4631,4 +4687,12 @@ public struct PausedAccountRequest: Equatable, Sendable, Identifiable {
     public init(accountId: String, title: String, open: MessageRef?) {
         self.accountId = accountId; self.title = title; self.open = open
     }
+}
+
+/// Whether one list row is selected (`MailboxCoordinator.selectionFlag(for:)`).
+@MainActor
+@Observable
+public final class RowSelectionFlag {
+    public fileprivate(set) var isSelected: Bool
+    init(isSelected: Bool) { self.isSelected = isSelected }
 }

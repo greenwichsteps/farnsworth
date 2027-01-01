@@ -82,4 +82,36 @@ final class BodyPrefetchTests: XCTestCase {
         guard case .plain(let text, _) = c.reading.messages.first?.body else { return XCTFail("no body shown") }
         XCTAssertEqual(text, "body m2")
     }
+    /// The prefetch waits for the pane (open probe, 2026-12-30): started first, its store reads queued
+    /// ahead of the open's own, and the conversation the user asked for shows after its neighbours were
+    /// planned. A neighbour's fetch begins only once the pane holds the opened conversation.
+    func testNeighboursAreFetchedOnlyOnceThePaneShowsTheOpenedConversation() async throws {
+        let s = try await inbox(stored: ["m3"])
+        let fetch = OrderingBodyFetch(store: s)
+        let c = MailboxCoordinator(store: s, bodyFetch: fetch)
+        fetch.paneTarget = { await MainActor.run { c.reading.target } }
+        await c.start()
+        await c.select(.thread("t3"))
+        await c.bodyPrefetch?.value
+        XCTAssertFalse(fetch.seen.isEmpty, "the neighbours were fetched")
+        for (id, pane) in fetch.seen {
+            XCTAssertEqual(pane, .thread("t3"), "\(id) was fetched before the pane showed t3")
+        }
+    }
+
+    /// Notes, for each fetch, what the reading pane held as it began.
+    final class OrderingBodyFetch: BodyFetching, @unchecked Sendable {
+        let store: MailStore
+        var paneTarget: (@Sendable () async -> MailTarget?)?
+        private let lock = NSLock()
+        private var _seen: [(String, MailTarget?)] = []
+        var seen: [(String, MailTarget?)] { lock.withLock { _seen } }
+        init(store: MailStore) { self.store = store }
+        func fetchBody(messageID: String, accountId: String) async {
+            let pane = await paneTarget?()
+            lock.withLock { _seen.append((messageID, pane)) }
+            try? await store.setBody(MessageBody(messageId: messageID, html: nil, plain: "body \(messageID)"),
+                                     messageID: messageID)
+        }
+    }
 }

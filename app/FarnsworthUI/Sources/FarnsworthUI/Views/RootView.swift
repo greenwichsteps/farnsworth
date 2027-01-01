@@ -314,7 +314,11 @@ public struct RootView: View {
         .task { await coordinator.runContacts(photos: contactPhotos) }
         // Start WebKit's content process now, so the first email opened is as quick as the rest
         // (measured: 150-470 ms cold, ~60 ms warmed). Idempotent; see `EmailWebWarmer`.
-        .task { EmailWebWarmer.shared.warm() }
+        .task {
+            EmailWebWarmer.shared.warm()
+            EmailWebPool.shared.scheduleFill()   // warmed email views for the first opens (`EmailWebPool`)
+            OpenProbeWalk.startIfAsked()   // off unless the probe and its walk are asked for
+        }
         // The big mailboxes warmed again every hour (founder, 2026-12-05); see `runRewarm`. Cancelled with
         // the view, like the loops above.
         .task { await coordinator.runRewarm() }

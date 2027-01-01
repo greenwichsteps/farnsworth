@@ -117,23 +117,14 @@ struct MailListView: View {
                 // the GRE-397 race fix, where the simplest thing that stopped a foreground/background
                 // desync was a flat Color.
                 //
-                // `coordinator.selectedTargets` is still read HERE, inside the row's body, so the
+                // The selection is read inside `RowSelectionBackground`'s body (the row's own flag), so the
                 // background and the row's onSelection foreground keep one source of truth. Do not
                 // pass an isSelected snapshot in: a macOS List recycles rows and will not re-run the
-                // builder for unchanged data, so the snapshot goes stale (GRE-380).
-                .listRowBackground(
-                    Group {
-                        if coordinator.selectedTargets.contains(row.id) {
-                            RoundedRectangle(cornerRadius: MailboxColumns.selectionCornerRadius,
-                                             style: .continuous)
-                                .fill(selectionBackground)
-                                .padding(.horizontal, MailboxColumns.selectionInset)
-                                .padding(.vertical, 1)
-                        } else {
-                            Color.clear
-                        }
-                    }
-                )
+                // builder for unchanged data, so the snapshot goes stale (GRE-380). Not read in THIS
+                // closure either (open probe, 2026-12-30): a read here made every row's builder depend
+                // on the selection, so each arrow key re-ran them all before the open could start.
+                .listRowBackground(RowSelectionBackground(id: row.id, coordinator: coordinator,
+                                                          fill: selectionBackground))
         }
         // A fresh table for another list's rows, not an in-place edit of 600 (`MailListModel.listIdentity`).
         .id(coordinator.list.listIdentity)
@@ -276,7 +267,10 @@ struct MailRowView: View {
     // passed by the parent. A macOS List recycles rows and won't re-run the builder for a row whose
     // MailRow data is unchanged, so a passed-in isSelected goes stale when selection moves AWAY (the
     // deselected row keeps its onAccent text). Observing here makes every affected row re-render.
-    private var isSelected: Bool { coordinator.selectedTargets.contains(row.id) }
+    // Through the row's own flag (open probe, 2026-12-30): reading `selectedTargets` re-drew EVERY
+    // visible row on each selection change; the flag changes only for the rows that changed. Looked up by
+    // `row.id` on every read, so a recycled row reads the flag of the row it now shows.
+    private var isSelected: Bool { coordinator.selectionFlag(for: row.id).isSelected }
     // White `onSelection` text applies only while the selection is EMPHASISED (app active), matching
     // MailListView.selectionBackground: when the app is inactive the selection greys, so the row text
     // reverts to its normal colour to stay readable (white on the light unfocused grey is unreadable).
@@ -486,5 +480,25 @@ struct MailRowView: View {
         }
         let drawn = LabelColor.chip(raw, on: LabelColor.listGround(dark: colorScheme == .dark))
         return (drawn.fill.color, drawn.text.color)
+    }
+}
+
+/// The selected row's rounded background (`MailListView.list`). Its own view so the selection is read in
+/// its body, not in the List's row builder, where a change re-ran every row's builder on each selection;
+/// and through the row's flag, so only the rows whose selection changed re-draw.
+private struct RowSelectionBackground: View {
+    let id: MailTarget
+    let coordinator: MailboxCoordinator
+    let fill: Color
+
+    var body: some View {
+        if coordinator.selectionFlag(for: id).isSelected {
+            RoundedRectangle(cornerRadius: MailboxColumns.selectionCornerRadius, style: .continuous)
+                .fill(fill)
+                .padding(.horizontal, MailboxColumns.selectionInset)
+                .padding(.vertical, 1)
+        } else {
+            Color.clear
+        }
     }
 }

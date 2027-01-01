@@ -103,26 +103,50 @@ struct EmailWebView: NSViewRepresentable {
     /// The web view's configuration: page JavaScript off, the shared non-persistent store, and our
     /// scripts only in `worldName`, at document end, main frame only.
     static func makeConfiguration(handler: WKScriptMessageHandler, folds: Bool = false) -> WKWebViewConfiguration {
+        let config = makeBaseConfiguration()
+        install(on: config.userContentController, handler: handler, folds: folds)
+        return config
+    }
+
+    /// The configuration without our scripts: what `EmailWebPool` makes its views from, before they are
+    /// adopted. Everything here is a security line, and this is its one owner.
+    static func makeBaseConfiguration() -> WKWebViewConfiguration {
         let config = WKWebViewConfiguration()
         config.defaultWebpagePreferences.allowsContentJavaScript = false
         // Cookies, caches and HSTS from an allowed remote image must not outlive this run of the
         // app, or one "Always load" would become a durable tracking handle (GRE-188, ruling T7-1).
         config.websiteDataStore = EmailWebStore.shared
+        return config
+    }
+
+    /// Our scripts, only in `worldName`, at document end, main frame only, and their message handlers.
+    static func install(on controller: WKUserContentController, handler: WKScriptMessageHandler, folds: Bool) {
         let world = WKContentWorld.world(name: worldName)
         for source in installedScripts(folds: folds) {
-            config.userContentController.addUserScript(
+            controller.addUserScript(
                 WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world))
         }
         // WebKit holds a message handler strongly and its content controller outlives the web view, so a
         // handler added directly lived until quit, and the coordinator with it, holding the whole email
         // (memory pass 2026-12-04). The controller holds only this weak go-between.
         let weakHandler = WeakScriptMessageHandler(handler)
-        config.userContentController.add(weakHandler, contentWorld: world, name: "height")
-        config.userContentController.add(weakHandler, contentWorld: world, name: EmailHorizontalScroll.messageName)
+        controller.add(weakHandler, contentWorld: world, name: "height")
+        controller.add(weakHandler, contentWorld: world, name: EmailHorizontalScroll.messageName)
         if folds {
-            config.userContentController.add(weakHandler, contentWorld: world, name: EmailQuoteFold.messageName)
+            controller.add(weakHandler, contentWorld: world, name: EmailQuoteFold.messageName)
         }
-        return config
+    }
+
+    /// The web view for one email: a warmed one from `pool` when there is one, else a new one, with our
+    /// scripts and handlers installed either way (open probe, 2026-12-30). A pooled view has loaded only
+    /// the empty sanitized document and holds none of our scripts until here (`EmailWebPool`).
+    static func makeWebView(handler: WKScriptMessageHandler, folds: Bool,
+                            pool: EmailWebPool = .shared) -> PaneScrollingWebView {
+        if let web = pool.take(), web.configuration.userContentController.userScripts.isEmpty {
+            install(on: web.configuration.userContentController, handler: handler, folds: folds)
+            return web
+        }
+        return PaneScrollingWebView(frame: .zero, configuration: makeConfiguration(handler: handler, folds: folds))
     }
 
     /// What a navigation in an email may do.
@@ -139,10 +163,9 @@ struct EmailWebView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> PaneScrollingWebView {
-        let config = Self.makeConfiguration(handler: context.coordinator, folds: folds)
         context.coordinator.onHasQuote = onHasQuote
         context.coordinator.quoteShown = quoteShown?.wrappedValue ?? false
-        let web = PaneScrollingWebView(frame: .zero, configuration: config)
+        let web = Self.makeWebView(handler: context.coordinator, folds: folds)
         // Senders author for light. Pinning the appearance is what stops `prefers-color-scheme: dark`
         // matching, so a dark-aware newsletter keeps the light design every other email has (GRE-447 §9.5).
         web.appearance = NSAppearance(named: .aqua)
@@ -312,7 +335,10 @@ struct EmailWebView: NSViewRepresentable {
 
         nonisolated func userContentController(_ u: WKUserContentController, didReceive m: WKScriptMessage) {
             MainActor.assumeIsolated {
-                if m.name == "height", let n = m.body as? NSNumber { height = EmailHeight.clamped(n.doubleValue) }
+                if m.name == "height", let n = m.body as? NSNumber {
+                    height = EmailHeight.clamped(n.doubleValue)
+                    OpenProbe.shared.bodyLaidOut()   // timing only, off unless asked for (`OpenProbe`)
+                }
                 if m.name == EmailHorizontalScroll.messageName, let web = m.webView as? PaneScrollingWebView,
                    let position = EmailHorizontalScroll.Position(message: m.body) {
                     web.pagePosition(position)

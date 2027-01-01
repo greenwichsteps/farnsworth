@@ -271,10 +271,27 @@ public final class ReadingPaneModel {
         let contents = await self.contents(target, accounts: accounts, showingTrash: showingTrash,
                                            loading: loadingBodies)
 
+        OpenProbe.shared.step("built", target)   // timing only, off unless asked for (`OpenProbe`)
         await beforeCommit?(.load)
         // §8.6 rule 1: only a newer load or `clear()` cancels this one. A star refresh deliberately does
         // not, because dropping the load would leave the pane on the previous conversation.
         guard generation == loadGeneration else { return }
+        commit(contents, target: target, accounts: accounts, loadingBodies: loadingBodies)
+        // §8.6 rule 2: stars and chips come from a read made AFTER the messages exist. A refresh that
+        // landed mid-load mutated the old array; this supersedes it rather than losing it (GRE-435).
+        await reloadThreadState()   // §8.6 rule 2
+        OpenProbe.shared.step("state", target)
+        // Sender trust, for the same reason: an "Always load" written while this load was held would
+        // otherwise leave these messages blocked (GRE-188). Generation-guarded like every other await here:
+        // this one suspends in a store read, and a newer load can commit meanwhile, leaving this one about
+        // to apply a trusted set read before the user removed a sender from it.
+        await applyTrustedSenders(loadGeneration: generation)
+    }
+
+    /// Puts a built conversation on screen: everything one load commits, together and with no await, so
+    /// SwiftUI draws it in one pass. Shared by `load` and `showPrebuilt`, which must commit the same way.
+    private func commit(_ contents: Contents, target: MailTarget, accounts: Set<String>,
+                        loadingBodies: Set<String>) {
         // §8.6 rule 5: assigned here, after the guard, never at the top of `load`. A refresh reads
         // `target`; set early, a refresh during a held load would read B's stars and chips and apply
         // them to A's messages, which are still on screen.
@@ -302,14 +319,110 @@ public final class ReadingPaneModel {
         expanded = Self.defaultExpanded(contents.messages)
         revealed = []
         labelChips = contents.chips
-        // §8.6 rule 2: stars and chips come from a read made AFTER the messages exist. A refresh that
-        // landed mid-load mutated the old array; this supersedes it rather than losing it (GRE-435).
-        await reloadThreadState()   // §8.6 rule 2
-        // Sender trust, for the same reason: an "Always load" written while this load was held would
-        // otherwise leave these messages blocked (GRE-188). Generation-guarded like every other await here:
-        // this one suspends in a store read, and a newer load can commit meanwhile, leaving this one about
-        // to apply a trusted set read before the user removed a sender from it.
-        await applyTrustedSenders(loadGeneration: generation)
+        OpenProbe.shared.step("commit", target)
+    }
+
+    // MARK: Built ahead (open probe, 2026-12-30)
+
+    /// A conversation built before it was opened, and what it was built for.
+    private struct Prebuilt {
+        let contents: Contents
+        let accounts: Set<String>
+        let showingTrash: Bool
+        let imageSetting: RemoteImageSetting
+        let builtAt: Date
+    }
+
+    /// The rows next to the open one, built ahead so arrowing onto one shows it in the same turn as its
+    /// selection. The List hands a selection over synchronously and the store reads asynchronously, so a
+    /// conversation built at the click always landed a whole window layout after its row's highlight.
+    /// Replaced by each `prebuild`, and each used once.
+    @ObservationIgnored private var prebuilt: [MailTarget: Prebuilt] = [:]
+    /// The `loadGeneration` that `showPrebuilt` committed, so the open that follows knows not to load
+    /// the conversation again (`isShowingPrebuilt`).
+    @ObservationIgnored private var prebuiltCommit: Int?
+
+    /// How long a built conversation may wait to be shown. What changed in the store since is caught up
+    /// by the open that follows (`settlePrebuilt`); this bounds what only time changes, such as whether a
+    /// login code is still offered.
+    static let prebuiltLifetime: TimeInterval = 120
+
+    /// Builds each of `targets` for `accounts` and `showingTrash`, replacing whatever was built before.
+    /// A conversation with a body not stored is left out: it would show as loading, and the open that
+    /// fetches it goes the usual way.
+    func prebuild(_ targets: [MailTarget], accounts: Set<String>, showingTrash: Bool,
+                  now: Date = Date()) async {
+        var next: [MailTarget: Prebuilt] = [:]
+        let setting = remoteImageSetting
+        for target in targets {
+            guard !Task.isCancelled else { return }
+            let contents = await self.contents(target, accounts: accounts, showingTrash: showingTrash)
+            guard !contents.messages.isEmpty, contents.builtFrom.values.allSatisfy(\.bodyStored) else { continue }
+            next[target] = Prebuilt(contents: contents, accounts: accounts, showingTrash: showingTrash,
+                                    imageSetting: setting, builtAt: now)
+        }
+        guard !Task.isCancelled else { return }
+        prebuilt = next
+    }
+
+    /// Shows `target` from what `prebuild` made, synchronously, if it was built for this scope and this
+    /// image setting and is still fresh. Returns whether it did; if not, the caller's `load` shows it.
+    @discardableResult
+    func showPrebuilt(_ target: MailTarget, accounts: Set<String>, showingTrash: Bool,
+                      now: Date = Date()) -> Bool {
+        guard let built = prebuilt.removeValue(forKey: target), built.accounts == accounts,
+              built.showingTrash == showingTrash, built.imageSetting == remoteImageSetting,
+              now.timeIntervalSince(built.builtAt) <= Self.prebuiltLifetime else { return false }
+        // A newer commit, exactly as a load's: any load still in flight now loses its generation check.
+        loadGeneration += 1
+        self.showingTrash = showingTrash
+        // Remote images start blocked (security review, 2026-12-30). Whether they may load was decided
+        // from the trusted list and the Spam label as they stood at the build, and either may have
+        // changed since; `settlePrebuilt` decides afresh and only ever upgrades. A "Load images" click
+        // this session is applied by `commit`, as for any load.
+        var messages = built.contents.messages
+        for i in messages.indices { messages[i].imagePolicy = .embeddedOnly }
+        let contents = Contents(subject: built.contents.subject, messages: messages, chips: built.contents.chips,
+                                accountID: built.contents.accountID, builtFrom: built.contents.builtFrom)
+        commit(contents, target: target, accounts: accounts, loadingBodies: [])
+        prebuiltCommit = loadGeneration
+        return true
+    }
+
+    /// Whether the pane shows `target` from `showPrebuilt` and nothing has replaced it since.
+    func isShowingPrebuilt(_ target: MailTarget) -> Bool {
+        prebuiltCommit == loadGeneration && self.target == target
+    }
+
+    /// What a load does after its commit, for a conversation `showPrebuilt` put up, plus catching up with
+    /// anything that arrived, left or changed in the store since it was built: in place, as a sync does,
+    /// so nothing on screen reloads. Returns the arrived messages whose bodies are not stored.
+    ///
+    /// The refresh comes FIRST: it rebuilds any message whose labels changed since the build (moved to
+    /// Spam, say) before the trusted list is applied, so remote images are allowed only on facts read now.
+    func settlePrebuilt() async -> Set<String> {
+        let generation = loadGeneration
+        let arrived = await refreshMessages()
+        guard generation == loadGeneration else { return [] }
+        await reloadThreadState()
+        if let target { OpenProbe.shared.step("state", target) }
+        // The refresh above can lose to a sync's own (it returns having applied nothing), leaving a
+        // message moved to Spam since the build still marked as not in Spam. So Spam is read here, and
+        // a failed read allows nothing (security review 2, 2026-12-30).
+        guard let target, let spam = await spamIDs(target), generation == loadGeneration else { return arrived }
+        await applyTrustedSenders(loadGeneration: generation, alsoInSpam: spam)
+        return arrived
+    }
+
+    /// Which of the target's messages are in Spam now, or nil when the store could not say.
+    private func spamIDs(_ target: MailTarget) async -> Set<String>? {
+        switch target {
+        case .thread(let accountId, let threadID):
+            return try? await store.messageIDs(inThread: threadID, accountId: accountId, withLabel: "SPAM")
+        case .message(let accountId, let messageID):
+            guard let labels = try? await store.labelIDs(forMessage: messageID, accountId: accountId) else { return nil }
+            return labels.contains("SPAM") ? [messageID] : []
+        }
     }
 
     /// Everything one load commits together.
@@ -428,6 +541,7 @@ public final class ReadingPaneModel {
                           loading: Set<String> = []) async -> Contents {
         let f = await facts(for: target, showingTrash: showingTrash)
         let trusted = f.shown.isEmpty ? [] : Set((try? await store.trustedSenders()) ?? [])
+        OpenProbe.shared.step("facts", target)
         var out: [ReadingMessage] = []
         var built: [String: BuiltFrom] = [:]
         for m in f.shown {
@@ -436,6 +550,7 @@ public final class ReadingPaneModel {
             out.append(message)
             built[m.id] = Self.builtFrom(m, f, bodyStored: stored)
         }
+        OpenProbe.shared.step("messages", target)
         let head = await header(for: target, f, accounts: accounts)
         return Contents(subject: head.subject, messages: out, chips: head.chips, accountID: head.accountID,
                         builtFrom: built)
@@ -807,14 +922,16 @@ public final class ReadingPaneModel {
     ///
     /// `loadGeneration` is passed by `load` only, and drops the apply if a newer load committed during the
     /// read above. A direct call (an "Always load" click) passes nil, because it has no load to be stale to.
-    private func applyTrustedSenders(loadGeneration generation: Int? = nil) async {
+    /// `alsoInSpam` counts as Spam on top of what each message says (`settlePrebuilt`).
+    private func applyTrustedSenders(loadGeneration generation: Int? = nil, alsoInSpam: Set<String> = []) async {
         let trusted = Set((try? await store.trustedSenders()) ?? [])
         await beforeCommit?(.trustedSenders)
         if let generation, generation != loadGeneration { return }
         for i in messages.indices
         where Self.imagePolicy(messageID: messages[i].id, senderAddress: messages[i].senderAddress,
                                senderAuthenticated: messages[i].senderAuthenticated,
-                               isInSpam: messages[i].isInSpam, isOwn: messages[i].isOwnMail,
+                               isInSpam: messages[i].isInSpam || alsoInSpam.contains(messages[i].id),
+                               isOwn: messages[i].isOwnMail,
                                setting: remoteImageSetting,
                                trusted: trusted, loadedThisSession: imagesLoadedThisSession) == .remoteAllowed {
             messages[i].imagePolicy = .remoteAllowed

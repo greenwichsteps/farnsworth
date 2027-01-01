@@ -396,6 +396,9 @@ final class SyncTickRefreshTests: XCTestCase {
         await r.c.select(.thread(account: Account.migratedID, id: "t-a"))
         XCTAssertFalse(r.c.reading.messages.isEmpty, "nothing open, so the pane half proves nothing")
         await r.c.syncNow(reconcilingLabels: false)
+        // What the open started in the background (neighbours' bodies, then building them ahead) is the
+        // open's reading, not the tick's.
+        await r.c.bodyPrefetch?.value
         let reads = r.reads.count, badges = r.spy.badges.count
         for _ in 0..<3 { await r.c.syncNow(reconcilingLabels: false) }
         XCTAssertEqual(r.reads.count, reads, "an idle tick still read the store")
@@ -486,6 +489,7 @@ final class SyncTickRefreshTests: XCTestCase {
         await r.c.select(item: .allMail)
         await r.c.select(a)
         XCTAssertFalse(r.c.reading.messages.isEmpty)
+        await r.c.bodyPrefetch?.value   // the open's own background reading (see above)
         let reads = r.reads.count
         await r.c.start()
         XCTAssertEqual(r.c.selection, .allMail, "a second start() moved the mailbox")

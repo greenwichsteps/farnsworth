@@ -23,6 +23,24 @@ public enum DefaultMailApp {
         return NSWorkspace.shared.urlForApplication(toOpen: probe)
     }
 
+    /// What to say after Set as Default when this copy still is not the default: macOS refused (or the user
+    /// declined its confirmation), or macOS sends links to another copy of Farnsworth, which shares this one's
+    /// bundle id (a second download, or one left in Downloads). Nil when it worked.
+    static func note(succeeded: Bool, handler: URL?, handlerIsFarnsworth: Bool, app: URL) -> String? {
+        if isDefault(handler: handler, app: app) { return nil }
+        if succeeded, handlerIsFarnsworth, let handler {
+            return "Email links open another copy of Farnsworth, in \(handler.deletingLastPathComponent().lastPathComponent)."
+        }
+        return "Email links still open in your current email app."
+    }
+
+    /// Whether `handler` is a copy of this app, by bundle id.
+    @MainActor
+    static func isFarnsworth(_ handler: URL?) -> Bool {
+        guard let handler, let id = Bundle.main.bundleIdentifier else { return false }
+        return Bundle(url: handler)?.bundleIdentifier == id
+    }
+
     /// Asks macOS to make this app the default. macOS confirms with the user itself; nothing changes
     /// without that.
     @MainActor

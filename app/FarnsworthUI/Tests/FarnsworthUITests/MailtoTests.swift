@@ -93,3 +93,25 @@ final class DefaultMailAppTests: XCTestCase {
         XCTAssertFalse(DefaultMailApp.isDefault(handler: nil, app: here))
     }
 }
+
+/// Set as Default that did not make this copy the default says why, instead of doing nothing (2026-12-30: on a Mac
+/// with two copies the click worked, macOS sent links to the other copy, and the banner stayed with no word).
+final class DefaultMailAppNoteTests: XCTestCase {
+    private let here = URL(fileURLWithPath: "/Users/x/Downloads/Farnsworth.app")
+
+    func testNoNoteWhenThisCopyIsNowTheDefault() {
+        XCTAssertNil(DefaultMailApp.note(succeeded: true, handler: here, handlerIsFarnsworth: true, app: here))
+    }
+
+    func testARefusalSaysLinksStillGoWhereTheyWent() {
+        XCTAssertEqual(DefaultMailApp.note(succeeded: false, handler: URL(fileURLWithPath: "/System/Applications/Mail.app"),
+                                           handlerIsFarnsworth: false, app: here),
+                       "Email links still open in your current email app.")
+    }
+
+    func testAnotherCopyOfFarnsworthIsNamedByItsFolder() {
+        XCTAssertEqual(DefaultMailApp.note(succeeded: true, handler: URL(fileURLWithPath: "/Applications/Farnsworth.app"),
+                                           handlerIsFarnsworth: true, app: here),
+                       "Email links open another copy of Farnsworth, in Applications.")
+    }
+}

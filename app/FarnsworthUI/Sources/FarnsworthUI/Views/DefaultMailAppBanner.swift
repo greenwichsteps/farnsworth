@@ -11,6 +11,8 @@ struct DefaultMailAppBanner: View {
     @Environment(\.offersDefaultMailApp) private var offers
     @AppStorage(Self.dismissedKey) private var dismissed = false
     @State private var isDefault = true   // until the first read, say nothing
+    /// Why the last Set as Default did not make this copy the default (`DefaultMailApp.note`).
+    @State private var note: String?
 
     static let dismissedKey = "defaultMailAppBannerDismissed"
 
@@ -22,14 +24,24 @@ struct DefaultMailAppBanner: View {
     var body: some View {
         Group {
             if Self.isShown(offers: offers, isDefault: isDefault, dismissed: dismissed) {
-                DefaultMailAppBar(onMakeDefault: { Task { try? await DefaultMailApp.makeThisAppDefault(); refresh() } },
-                                  onDismiss: { dismissed = true })
+                DefaultMailAppBar(note: note, onMakeDefault: makeDefault, onDismiss: { dismissed = true })
             }
         }
         .onAppear(perform: refresh)
         // The choice can also change elsewhere (Apple Mail's own setting, the Settings row), so re-read
         // on return. Declining macOS's own confirmation just leaves the banner as it was.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refresh()
+        }
+    }
+
+    private func makeDefault() {
+        Task {
+            var succeeded = true
+            do { try await DefaultMailApp.makeThisAppDefault() } catch { succeeded = false }
+            let handler = DefaultMailApp.currentHandler()
+            note = DefaultMailApp.note(succeeded: succeeded, handler: handler,
+                                       handlerIsFarnsworth: DefaultMailApp.isFarnsworth(handler), app: Bundle.main.bundleURL)
             refresh()
         }
     }
@@ -43,6 +55,7 @@ struct DefaultMailAppBanner: View {
 /// The bar itself, with nothing to read from the system, so a test can render it at any width.
 struct DefaultMailAppBar: View {
     @Environment(\.palette) private var palette
+    var note: String? = nil
     let onMakeDefault: () -> Void
     let onDismiss: () -> Void
 
@@ -65,6 +78,11 @@ struct DefaultMailAppBar: View {
                     .buttonStyle(.plain)
                     .font(DSFont.sans(FontSize.sm, weight: .medium))
                     .foregroundStyle(palette.accent.color)
+                if let note {
+                    Text(note)
+                        .font(DSFont.sans(FontSize.sm))
+                        .foregroundStyle(palette.textMuted.color)
+                }
             }
             Spacer(minLength: 0)
             Button(action: onDismiss) { Image(systemName: "xmark") }

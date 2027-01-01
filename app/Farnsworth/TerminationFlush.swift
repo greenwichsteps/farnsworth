@@ -31,6 +31,9 @@ final class TerminationFlush: NSObject, NSApplicationDelegate {
     /// `PushToken.shared`.
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.registerForRemoteNotifications()
+        // Running from Downloads, the disk image or a translocated copy: offer to move to Applications. Next
+        // turn, so the launch finishes first.
+        DispatchQueue.main.async { MoveToApplications.offerIfNeeded() }
         // Held sends go out when the Mac sleeps (founder, 2026-12-20), as at quit. An open window's
         // coordinator does this on its own sleep edge and takes its Undo down
         // (`MailboxCoordinator.sendHeldBeforeSleep`); this covers a send held by a window already
